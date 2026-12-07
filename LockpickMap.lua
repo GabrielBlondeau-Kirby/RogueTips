@@ -114,26 +114,36 @@ end
 
 local USEFUL = { green = true, unknown = true }
 
--- « next » : les spots de la meilleure couleur disponible ; à défaut,
--- les prochains à débloquer (rouges de plus petit palier).
+-- « next » (Prochain conseillé) : le meilleur spot vert du moment, celui débloqué le plus
+-- récemment (palier le plus haut : plus de chances de gagner un point), plus le prochain
+-- spot à débloquer (rougeâtre de plus petit palier). « Utiles », lui, montre tous les verts.
+-- best : "green", "red" (rien de vert), "unknown" (compétence introuvable) ou "gray".
 local function NextSpots()
-    local best, list = "gray", {}
+    local green, red, unknown = {}, {}, {}
+    local gTop, rLow = -1, 999
     for _, s in ipairs(SPOTS) do
         if FactionOK(s) then
-            local c = SpotColor(s)
-            if RANK[c] < RANK[best] then best, list = c, { s }
-            elseif c == best then list[#list + 1] = s end
+            local g, r
+            for _, src in ipairs(s.sources) do
+                local c = SourceColor(src)
+                if c == "green" then g = math.max(g or -1, src.req)
+                elseif c == "red" then r = math.min(r or 999, src.req)
+                elseif c == "unknown" then unknown[#unknown + 1] = s; break end
+            end
+            if g then
+                if g > gTop then gTop, green = g, { s } elseif g == gTop then green[#green + 1] = s end
+            elseif r then
+                if r < rLow then rLow, red = r, { s } elseif r == rLow then red[#red + 1] = s end
+            end
         end
     end
-    if best == "gray" then return {}, best end
-    if best == "red" then
-        local lo = 999
-        for _, s in ipairs(list) do lo = math.min(lo, (SpotRange(s))) end
-        local keep = {}
-        for _, s in ipairs(list) do if SpotRange(s) == lo then keep[#keep + 1] = s end end
-        list = keep
-    end
-    return list, best
+    if #unknown > 0 then return unknown, "unknown" end
+    local list = {}
+    for _, s in ipairs(green) do list[#list + 1] = s end
+    for _, s in ipairs(red) do list[#list + 1] = s end
+    if #green > 0 then return list, "green" end
+    if #red > 0 then return list, "red" end
+    return list, "gray"
 end
 
 -- Les spots du mode choisi (« Spots affichés »), les utiles d'abord : vert, puis rougeâtre (le plus
@@ -591,7 +601,12 @@ local function UpdateInset()
         inset:ClearAllPoints()
         inset:SetPoint("TOPLEFT", holder, "TOPLEFT", cfg.insetX or 10, cfg.insetY or -10)
     end
-    local list, best = NextSpots()
+    -- Tous les spots verts ; à défaut, le prochain palier.
+    local list, best = {}, "green"
+    for _, s in ipairs(SPOTS) do
+        if FactionOK(s) and SpotColor(s) == "green" then list[#list + 1] = s end
+    end
+    if #list == 0 then list, best = NextSpots() end
     local show = cfg.mapPanel and WorldMapFrame:IsShown() and not IsInInstance() and #list > 0
     inset:SetShown(show and true or false)
     if not show then return end
@@ -792,7 +807,7 @@ modeTitle:SetText(T("Spots affichés", "Spots shown"))
 local MODES = {
     { "useful", T("Utiles", "Useful"), T("ceux qui rapportent encore des points", "those that still give points") },
     { "all", T("Tous", "All"), T("colorés selon votre compétence", "colored by your skill") },
-    { "next", T("Prochain conseillé", "Recommended next"), T("le ou les meilleurs pour vous maintenant", "the best ones for you right now") },
+    { "next", T("Prochain conseillé", "Recommended next"), T("le meilleur spot du moment et le prochain à débloquer", "the best spot now and the next one to unlock") },
 }
 local radios = {}
 for i, m in ipairs(MODES) do
