@@ -30,7 +30,7 @@ local CHEST_NEAR = 0.002   -- deux ouvertures plus proches = le même coffre
 local STEAL_NEAR = 0.02    -- regroupement des coffrets volés
 local DEFAULT_RESPAWN = 600 -- tant que la réapparition n'est pas connue (s)
 
-local DEFAULTS = { pins = true, mode = "useful", recorded = true, otherFaction = false }
+local DEFAULTS = { pins = true, mode = "useful", recorded = true, otherFaction = false, mapPanel = true }
 local cfg = CopyTable(DEFAULTS)
 local rec = { chests = {}, steals = {} }
 local lp = {}
@@ -48,28 +48,41 @@ local SKILL_NAMES = { Lockpicking = true, Crochetage = true, Schlossknacken = tr
     ["Forzar cerraduras"] = true, ["Взлом замков"] = true }
 local skill  -- nil tant qu'elle n'est pas trouvée
 
+local LOCKPICKING_SKILL = 633  -- identifiant de la ligne de compétence Crochetage
+
 local function ReadSkill()
     skill = nil
-    if not GetNumSkillLines then return end
+    -- WoW Forever : la compétence par son identifiant (comme OpenMap et Lueur).
+    local byID = C_SkillInfo and C_SkillInfo.GetSkillLineInfoByID
+    if byID then
+        local ok, info = pcall(byID, LOCKPICKING_SKILL)
+        if ok and type(info) == "table" and not Secret(info.rank) and type(info.rank) == "number"
+            and not Secret(info.maxRank) and (info.maxRank or 0) > 0 then
+            skill = info.rank
+            return
+        end
+    end
+    -- Clients plus anciens : les lignes de compétence par leur nom.
+    if not (GetNumSkillLines and GetSkillLineInfo) then return end
     for i = 1, GetNumSkillLines() do
         local name, header, _, rank = GetSkillLineInfo(i)
         if not header and name and SKILL_NAMES[name] then skill = rank or 0 return end
     end
 end
 
+-- Trois couleurs : vert = fait monter la compétence, rougeâtre = compétence trop faible,
+-- gris = coffres trop faciles, plus de points. (yellow : coffres relevés disponibles.)
 local COLORS = {
-    red = { 1, 0.15, 0.15 }, orange = { 1, 0.5, 0.25 }, yellow = { 1, 1, 0 },
-    green = { 0.25, 0.75, 0.25 }, gray = { 0.55, 0.55, 0.55 }, unknown = { 1, 1, 1 },
+    green = { 0.3, 0.85, 0.3 }, red = { 0.85, 0.35, 0.3 }, gray = { 0.55, 0.55, 0.55 },
+    unknown = { 1, 1, 1 }, yellow = { 1, 0.82, 0 },
 }
-local RANK = { orange = 1, yellow = 2, green = 3, unknown = 4, red = 5, gray = 6 }
+local RANK = { green = 1, unknown = 2, red = 3, gray = 4 }
 
--- Rouge : pas encore possible. Orange → vert : de moins en moins de points. Gris : plus rien.
 local function SourceColor(src)
     if not skill then return "unknown" end
     if skill < src.req then return "red" end
     if skill >= src.max then return "gray" end
-    local f = (skill - src.req) / math.max(1, src.max - src.req)
-    return (f < 0.5 and "orange") or (f < 0.8 and "yellow") or "green"
+    return "green"
 end
 
 local function SpotColor(spot)
@@ -99,31 +112,58 @@ local function FactionOK(spot)
     return spot.faction == UnitFactionGroup("player")
 end
 
-local USEFUL = { orange = true, yellow = true, green = true, unknown = true }
+local USEFUL = { green = true, unknown = true }
 
--- « next » : les spots de la meilleure couleur disponible ; à défaut,
--- les prochains à débloquer (rouges de plus petit palier).
+-- « next » (Prochain conseillé) : tous les spots verts, plus le prochain spot à débloquer
+-- (rougeâtre de plus petit palier). « Utiles », lui, ne montre que les verts.
+-- best : "green", "red" (rien de vert), "unknown" (compétence introuvable) ou "gray".
 local function NextSpots()
-    local best, list = "gray", {}
+    local green, red, unknown = {}, {}, {}
+    local rLow = 999
     for _, s in ipairs(SPOTS) do
         if FactionOK(s) then
-            local c = SpotColor(s)
-            if RANK[c] < RANK[best] then best, list = c, { s }
-            elseif c == best then list[#list + 1] = s end
+            local g, r
+            for _, src in ipairs(s.sources) do
+                local c = SourceColor(src)
+                if c == "green" then g = math.max(g or -1, src.req)
+                elseif c == "red" then r = math.min(r or 999, src.req)
+                elseif c == "unknown" then unknown[#unknown + 1] = s; break end
+            end
+            if g then
+                green[#green + 1] = s
+            elseif r then
+                if r < rLow then rLow, red = r, { s } elseif r == rLow then red[#red + 1] = s end
+            end
         end
     end
-    if best == "gray" then return {}, best end
-    if best == "red" then
-        local lo = 999
-        for _, s in ipairs(list) do lo = math.min(lo, (SpotRange(s))) end
-        local keep = {}
-        for _, s in ipairs(list) do if SpotRange(s) == lo then keep[#keep + 1] = s end end
-        list = keep
-    end
-    return list, best
+    if #unknown > 0 then return unknown, "unknown" end
+    local list = {}
+    for _, s in ipairs(green) do list[#list + 1] = s end
+    for _, s in ipairs(red) do list[#list + 1] = s end
+    if #green > 0 then return list, "green" end
+    if #red > 0 then return list, "red" end
+    return list, "gray"
 end
 
-local function VisibleSpots()
+-- Les spots du mode choisi (« Spots affichés »), les utiles d'abord : vert, puis rougeâtre (le plus
+-- proche d'abord), puis gris (le plus récent d'abord).
+local VisibleSpots
+local function SortedSpots()
+    local list, shown = {}, VisibleSpots()
+    for _, s in ipairs(SPOTS) do if shown[s] then list[#list + 1] = s end end
+    local color, lo, hi = {}, {}, {}
+    for _, s in ipairs(list) do color[s] = SpotColor(s); lo[s], hi[s] = SpotRange(s) end
+    table.sort(list, function(a, b)
+        local ra, rb = RANK[color[a]], RANK[color[b]]
+        if ra ~= rb then return ra < rb end
+        if color[a] == "gray" then return hi[a] > hi[b] end
+        if lo[a] ~= lo[b] then return lo[a] < lo[b] end
+        return Txt(a) < Txt(b)
+    end)
+    return list, color
+end
+
+VisibleSpots = function()
     if cfg.mode == "next" then
         local set = {}
         for _, s in ipairs((NextSpots())) do set[s] = true end
@@ -477,7 +517,121 @@ local function ToCanvas(m, x, y, host, stitched)
     return cx, cy
 end
 
+-- Encart de la carte du monde : les spots qui font monter la compétence (option mapPanel).
+-- Masqué en instance et en champ de bataille.
+local inset, insetLines = nil, {}
+local INSET_MAX = 6
+
+local function InsetLine(i)
+    if insetLines[i] then return insetLines[i] end
+    local b = CreateFrame("Button", nil, inset)
+    b:SetSize(272, 16)
+    b:SetPoint("TOPLEFT", inset.anchor, "TOPLEFT", 0, -(i - 1) * 16)
+    b:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+    b.text = b:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    b.text:SetAllPoints()
+    b.text:SetJustifyH("LEFT")
+    b.text:SetWordWrap(false)
+    b:SetScript("OnClick", function(self)
+        if self.spot and WorldMapFrame.SetMapID then WorldMapFrame:SetMapID(self.spot.map) end
+    end)
+    b:SetScript("OnEnter", function(self)
+        if not self.spot then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        SpotTooltip(GameTooltip, self.spot)
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine(T("Clic : aller à la zone", "Click: go to the zone"), 0.6, 0.6, 0.6)
+        GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", GameTooltip_Hide)
+    insetLines[i] = b
+    return b
+end
+
+local function UpdateInset()
+    if not WorldMapFrame then return end
+    local holder = WorldMapFrame.ScrollContainer or WorldMapFrame
+    if not inset then
+        -- Cadre du jeu (barre de titre, croix, fond) ; à défaut, un fond d'infobulle.
+        local ok, f = pcall(CreateFrame, "Frame", nil, WorldMapFrame, "BasicFrameTemplateWithInset")
+        inset = ok and f or CreateFrame("Frame", nil, WorldMapFrame, "BackdropTemplate")
+        if not ok and inset.SetBackdrop then
+            inset:SetBackdrop({ bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background-Dark",
+                edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border", tile = true, tileSize = 32, edgeSize = 24,
+                insets = { left = 6, right = 6, top = 6, bottom = 6 } })
+        end
+        inset:SetFrameStrata("DIALOG")
+        inset:SetClampedToScreen(true)
+        inset.title = inset.TitleText or (inset.TitleContainer and inset.TitleContainer.TitleText)
+        if not inset.title then
+            inset.title = inset:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+            inset.title:SetPoint("TOP", 0, -8)
+        end
+        -- Croix : coupe l'option (réactivable dans la page Crochetage).
+        if inset.CloseButton then
+            inset.CloseButton:SetScript("OnClick", function()
+                cfg.mapPanel = false
+                inset:Hide()
+                Print(T("encart masqué. Pour le remettre : /roguetips → Crochetage.",
+                        "panel hidden. To bring it back: /roguetips → Lockpicking."))
+            end)
+        end
+        -- Déplaçable à la souris ; position gardée par rapport au coin de la carte.
+        inset:SetMovable(true)
+        inset:EnableMouse(true)
+        inset:RegisterForDrag("LeftButton")
+        inset:SetScript("OnDragStart", function(self) self.moving = true; self:StartMoving() end)
+        inset:SetScript("OnDragStop", function(self)
+            self:StopMovingOrSizing()
+            self.moving = false
+            local s, hs = self:GetEffectiveScale(), holder:GetEffectiveScale()
+            cfg.insetX = self:GetLeft() * s / hs - holder:GetLeft()
+            cfg.insetY = self:GetTop() * s / hs - holder:GetTop()
+            self:ClearAllPoints()
+            self:SetPoint("TOPLEFT", holder, "TOPLEFT", cfg.insetX, cfg.insetY)
+        end)
+        inset.anchor = inset:CreateTexture(nil, "ARTWORK")
+        inset.anchor:SetSize(1, 1)
+        inset.anchor:SetPoint("TOPLEFT", 14, ok and -30 or -16)
+        inset.more = inset:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+        inset.pad = ok and 40 or 30
+    end
+    if not inset.moving then  -- (pas de saut pendant un glisser)
+        inset:ClearAllPoints()
+        inset:SetPoint("TOPLEFT", holder, "TOPLEFT", cfg.insetX or 10, cfg.insetY or -10)
+    end
+    -- Tous les spots verts ; à défaut, le prochain palier.
+    local list, best = {}, "green"
+    for _, s in ipairs(SPOTS) do
+        if FactionOK(s) and SpotColor(s) == "green" then list[#list + 1] = s end
+    end
+    if #list == 0 then list, best = NextSpots() end
+    local show = cfg.mapPanel and WorldMapFrame:IsShown() and not IsInInstance() and #list > 0
+    inset:SetShown(show and true or false)
+    if not show then return end
+    inset.title:SetText(best == "red" and T("Crochetage : prochain palier", "Lockpicking: next tier")
+        or T("Crochetage : où progresser", "Lockpicking: where to level"))
+    local n = math.min(#list, INSET_MAX)
+    for i = 1, n do
+        local s, b = list[i], InsetLine(i)
+        local info = C_Map.GetMapInfo and C_Map.GetMapInfo(s.map)
+        local lo, hi = SpotRange(s)
+        b.spot = s
+        b.text:SetText(("%s%s|r — %s |cff888888(%d–%d)|r"):format(Hex(SpotColor(s)), Txt(s),
+            info and info.name or "?", lo, hi))
+        b:Show()
+    end
+    for i = n + 1, #insetLines do insetLines[i]:Hide() end
+    local extra = #list - n
+    inset.more:SetShown(extra > 0)
+    inset.more:ClearAllPoints()
+    inset.more:SetPoint("TOPLEFT", inset.anchor, "TOPLEFT", 0, -2 - n * 16)
+    inset.more:SetText((T("+ %d autres (voir /roguetips)", "+ %d more (see /roguetips)")):format(extra))
+    inset:SetSize(300, inset.pad + n * 16 + (extra > 0 and 16 or 0))
+end
+
 local function Refresh()
+    UpdateInset()
     for i = 1, usedAreas do areas[i]:Hide() end
     for i = 1, usedPins do pins[i]:Hide() end
     usedAreas, usedPins = 0, 0
@@ -630,10 +784,13 @@ local function CheckBox(anchor, y, label, tip, key)
     local text = cb:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
     text:SetPoint("LEFT", cb, "RIGHT", 4, 1)
     text:SetText(label)
+    -- Deux colonnes : les textes ne débordent pas sur la voisine (coupés par « … »).
+    text:SetWidth(330); text:SetJustifyH("LEFT"); text:SetWordWrap(false)
     if tip then
         local note = cb:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
         note:SetPoint("TOPLEFT", text, "BOTTOMLEFT", 0, -2)
         note:SetText(tip)
+        note:SetWidth(330); note:SetJustifyH("LEFT"); note:SetWordWrap(false)
     end
     cb:SetScript("OnClick", function(self) cfg[key] = self:GetChecked() and true or false; Refresh() end)
     refreshers[#refreshers + 1] = function() cb:SetChecked(cfg[key]) end
@@ -641,8 +798,8 @@ local function CheckBox(anchor, y, label, tip, key)
 end
 
 local cbPins = CheckBox(skillLine, -14, T("Afficher les spots sur la carte du monde", "Show spots on the world map"),
-    T("Cercle coloré selon votre compétence ; survolez l'icône pour le détail.",
-      "Circle colored by your skill; hover the icon for details."), "pins")
+    T("Couleur selon votre compétence ; survol : le détail.",
+      "Colored by your skill; hover for details."), "pins")
 
 -- Modes à droite des cases, pour laisser la place à la grille des spots.
 local modeTitle = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
@@ -652,7 +809,7 @@ modeTitle:SetText(T("Spots affichés", "Spots shown"))
 local MODES = {
     { "useful", T("Utiles", "Useful"), T("ceux qui rapportent encore des points", "those that still give points") },
     { "all", T("Tous", "All"), T("colorés selon votre compétence", "colored by your skill") },
-    { "next", T("Prochain conseillé", "Recommended next"), T("le ou les meilleurs pour vous maintenant", "the best ones for you right now") },
+    { "next", T("Prochain conseillé", "Recommended next"), T("les spots utiles et le prochain à débloquer", "useful spots and the next one to unlock") },
 }
 local radios = {}
 for i, m in ipairs(MODES) do
@@ -670,8 +827,8 @@ for i, m in ipairs(MODES) do
     r:SetScript("OnLeave", GameTooltip_Hide)
     r:SetScript("OnClick", function()
         cfg.mode = m[1]
-        for _, o in ipairs(radios) do o:SetChecked(o.mode == cfg.mode) end
         Refresh()
+        panel:GetScript("OnShow")(panel)  -- la grille suit le mode
     end)
     r.mode = m[1]
     radios[i] = r
@@ -681,6 +838,10 @@ refreshers[#refreshers + 1] = function() for _, o in ipairs(radios) do o:SetChec
 local cbFaction = CheckBox(radios[#radios], -14, T("Montrer aussi les spots de l'autre faction", "Also show the other faction's spots"),
     nil, "otherFaction")
 cbFaction:SetPoint("TOPLEFT", cbPins, "BOTTOMLEFT", 0, -20)
+
+local cbInset = CheckBox(radios[#radios], -10, T("Encart sur la carte du monde", "Panel on the world map"),
+    T("Les spots où progresser (pas en instance).", "Where to level (not in instances)."), "mapPanel")
+cbInset:SetPoint("TOPLEFT", radios[#radios], "BOTTOMLEFT", -4, -10)
 local cbRecorded = CheckBox(cbFaction, -6, T("Montrer les coffres et coffrets relevés", "Show recorded chests and junkboxes"),
     T("Coffres ouverts (grisés jusqu'au retour) et lieux des coffrets volés.",
       "Opened chests (grayed until respawn) and where junkboxes were stolen."), "recorded")
@@ -697,7 +858,8 @@ statsText:SetWidth(500)
 
 local nextTitle = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
 nextTitle:SetPoint("TOPLEFT", statsText, "BOTTOMLEFT", 0, -16)
-nextTitle:SetText(T("Prochains spots conseillés", "Recommended next spots"))
+nextTitle:SetText(T("Spots de crochetage — ceux qui vous font progresser en premier",
+    "Lockpicking spots — the ones that raise your skill first"))
 
 local gridScroll = CreateFrame("ScrollFrame", nil, panel, "UIPanelScrollFrameTemplate")
 gridScroll:SetPoint("TOPLEFT", nextTitle, "BOTTOMLEFT", -4, -8)
@@ -820,9 +982,9 @@ local function Card(i)
 end
 
 local function FillGrid()
-    local list = NextSpots()
+    local list, color = SortedSpots()
     gridEmpty:SetShown(#list == 0)
-    gridEmpty:SetText(T("Aucun spot : la compétence est au maximum.", "No spot: skill is maxed."))
+    gridEmpty:SetText(T("Aucun spot pour ce mode : essayez « Tous ».", "No spot in this mode: try \"All\"."))
     for i, s in ipairs(list) do
         local c = Card(i)
         c.spot = s
@@ -831,6 +993,10 @@ local function FillGrid()
         c.name:SetText(Hex(SpotColor(s)) .. Txt(s) .. "|r")
         c.zone:SetText(("%s  |cff888888(%d–%d)|r"):format(info and info.name or "?", lo, hi))
         FillMap(c.map, s)
+        -- Encadré de la couleur du spot ; les spots gris (plus de points) en retrait.
+        local col = COLORS[color[s]] or COLORS.unknown
+        if c.SetBackdropBorderColor then c:SetBackdropBorderColor(col[1], col[2], col[3], 1) end
+        c:SetAlpha(color[s] == "gray" and 0.55 or 1)
         c:Show()
     end
     for i = #list + 1, #cards do cards[i]:Hide() end
