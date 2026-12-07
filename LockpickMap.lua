@@ -48,9 +48,22 @@ local SKILL_NAMES = { Lockpicking = true, Crochetage = true, Schlossknacken = tr
     ["Forzar cerraduras"] = true, ["Взлом замков"] = true }
 local skill  -- nil tant qu'elle n'est pas trouvée
 
+local LOCKPICKING_SKILL = 633  -- identifiant de la ligne de compétence Crochetage
+
 local function ReadSkill()
     skill = nil
-    if not GetNumSkillLines then return end
+    -- WoW Forever : la compétence par son identifiant (comme OpenMap et Lueur).
+    local byID = C_SkillInfo and C_SkillInfo.GetSkillLineInfoByID
+    if byID then
+        local ok, info = pcall(byID, LOCKPICKING_SKILL)
+        if ok and type(info) == "table" and not Secret(info.rank) and type(info.rank) == "number"
+            and not Secret(info.maxRank) and (info.maxRank or 0) > 0 then
+            skill = info.rank
+            return
+        end
+    end
+    -- Clients plus anciens : les lignes de compétence par leur nom.
+    if not (GetNumSkillLines and GetSkillLineInfo) then return end
     for i = 1, GetNumSkillLines() do
         local name, header, _, rank = GetSkillLineInfo(i)
         if not header and name and SKILL_NAMES[name] then skill = rank or 0 return end
@@ -123,11 +136,12 @@ local function NextSpots()
     return list, best
 end
 
--- Tous les spots (de sa faction), les utiles d'abord : vert, puis rougeâtre (le plus
+-- Les spots du mode choisi (« Spots affichés »), les utiles d'abord : vert, puis rougeâtre (le plus
 -- proche d'abord), puis gris (le plus récent d'abord).
+local VisibleSpots
 local function SortedSpots()
-    local list = {}
-    for _, s in ipairs(SPOTS) do if FactionOK(s) then list[#list + 1] = s end end
+    local list, shown = {}, VisibleSpots()
+    for _, s in ipairs(SPOTS) do if shown[s] then list[#list + 1] = s end end
     local color, lo, hi = {}, {}, {}
     for _, s in ipairs(list) do color[s] = SpotColor(s); lo[s], hi[s] = SpotRange(s) end
     table.sort(list, function(a, b)
@@ -140,7 +154,7 @@ local function SortedSpots()
     return list, color
 end
 
-local function VisibleSpots()
+VisibleSpots = function()
     if cfg.mode == "next" then
         local set = {}
         for _, s in ipairs((NextSpots())) do set[s] = true end
@@ -502,8 +516,8 @@ local INSET_MAX = 6
 local function InsetLine(i)
     if insetLines[i] then return insetLines[i] end
     local b = CreateFrame("Button", nil, inset)
-    b:SetSize(260, 16)
-    b:SetPoint("TOPLEFT", inset.title, "BOTTOMLEFT", 0, -4 - (i - 1) * 16)
+    b:SetSize(272, 16)
+    b:SetPoint("TOPLEFT", inset.anchor, "TOPLEFT", 0, -(i - 1) * 16)
     b:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
     b.text = b:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
     b.text:SetAllPoints()
@@ -529,19 +543,53 @@ local function UpdateInset()
     if not WorldMapFrame then return end
     local holder = WorldMapFrame.ScrollContainer or WorldMapFrame
     if not inset then
-        inset = CreateFrame("Frame", nil, WorldMapFrame, "BackdropTemplate")
-        inset:SetFrameStrata("DIALOG")
-        inset:SetPoint("TOPLEFT", holder, "TOPLEFT", 10, -10)
-        if inset.SetBackdrop then
-            inset:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-                edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", tile = true, tileSize = 16, edgeSize = 12,
-                insets = { left = 3, right = 3, top = 3, bottom = 3 } })
-            inset:SetBackdropColor(0, 0, 0, 0.75)
-            inset:SetBackdropBorderColor(COLORS.green[1], COLORS.green[2], COLORS.green[3])
+        -- Cadre du jeu (barre de titre, croix, fond) ; à défaut, un fond d'infobulle.
+        local ok, f = pcall(CreateFrame, "Frame", nil, WorldMapFrame, "BasicFrameTemplateWithInset")
+        inset = ok and f or CreateFrame("Frame", nil, WorldMapFrame, "BackdropTemplate")
+        if not ok and inset.SetBackdrop then
+            inset:SetBackdrop({ bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background-Dark",
+                edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border", tile = true, tileSize = 32, edgeSize = 24,
+                insets = { left = 6, right = 6, top = 6, bottom = 6 } })
         end
-        inset.title = inset:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-        inset.title:SetPoint("TOPLEFT", 10, -8)
+        inset:SetFrameStrata("DIALOG")
+        inset:SetClampedToScreen(true)
+        inset.title = inset.TitleText or (inset.TitleContainer and inset.TitleContainer.TitleText)
+        if not inset.title then
+            inset.title = inset:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+            inset.title:SetPoint("TOP", 0, -8)
+        end
+        -- Croix : coupe l'option (réactivable dans la page Crochetage).
+        if inset.CloseButton then
+            inset.CloseButton:SetScript("OnClick", function()
+                cfg.mapPanel = false
+                inset:Hide()
+                Print(T("encart masqué. Pour le remettre : /roguetips → Crochetage.",
+                        "panel hidden. To bring it back: /roguetips → Lockpicking."))
+            end)
+        end
+        -- Déplaçable à la souris ; position gardée par rapport au coin de la carte.
+        inset:SetMovable(true)
+        inset:EnableMouse(true)
+        inset:RegisterForDrag("LeftButton")
+        inset:SetScript("OnDragStart", function(self) self.moving = true; self:StartMoving() end)
+        inset:SetScript("OnDragStop", function(self)
+            self:StopMovingOrSizing()
+            self.moving = false
+            local s, hs = self:GetEffectiveScale(), holder:GetEffectiveScale()
+            cfg.insetX = self:GetLeft() * s / hs - holder:GetLeft()
+            cfg.insetY = self:GetTop() * s / hs - holder:GetTop()
+            self:ClearAllPoints()
+            self:SetPoint("TOPLEFT", holder, "TOPLEFT", cfg.insetX, cfg.insetY)
+        end)
+        inset.anchor = inset:CreateTexture(nil, "ARTWORK")
+        inset.anchor:SetSize(1, 1)
+        inset.anchor:SetPoint("TOPLEFT", 14, ok and -30 or -16)
         inset.more = inset:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+        inset.pad = ok and 40 or 30
+    end
+    if not inset.moving then  -- (pas de saut pendant un glisser)
+        inset:ClearAllPoints()
+        inset:SetPoint("TOPLEFT", holder, "TOPLEFT", cfg.insetX or 10, cfg.insetY or -10)
     end
     local list, best = NextSpots()
     local show = cfg.mapPanel and WorldMapFrame:IsShown() and not IsInInstance() and #list > 0
@@ -563,9 +611,9 @@ local function UpdateInset()
     local extra = #list - n
     inset.more:SetShown(extra > 0)
     inset.more:ClearAllPoints()
-    inset.more:SetPoint("TOPLEFT", inset.title, "BOTTOMLEFT", 0, -6 - n * 16)
+    inset.more:SetPoint("TOPLEFT", inset.anchor, "TOPLEFT", 0, -2 - n * 16)
     inset.more:SetText((T("+ %d autres (voir /roguetips)", "+ %d more (see /roguetips)")):format(extra))
-    inset:SetSize(280, 30 + n * 16 + (extra > 0 and 16 or 0))
+    inset:SetSize(300, inset.pad + n * 16 + (extra > 0 and 16 or 0))
 end
 
 local function Refresh()
@@ -762,8 +810,8 @@ for i, m in ipairs(MODES) do
     r:SetScript("OnLeave", GameTooltip_Hide)
     r:SetScript("OnClick", function()
         cfg.mode = m[1]
-        for _, o in ipairs(radios) do o:SetChecked(o.mode == cfg.mode) end
         Refresh()
+        panel:GetScript("OnShow")(panel)  -- la grille suit le mode
     end)
     r.mode = m[1]
     radios[i] = r
@@ -919,7 +967,7 @@ end
 local function FillGrid()
     local list, color = SortedSpots()
     gridEmpty:SetShown(#list == 0)
-    gridEmpty:SetText(T("Aucun spot.", "No spot."))
+    gridEmpty:SetText(T("Aucun spot pour ce mode : essayez « Tous ».", "No spot in this mode: try \"All\"."))
     for i, s in ipairs(list) do
         local c = Card(i)
         c.spot = s
