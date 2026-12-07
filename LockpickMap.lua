@@ -114,13 +114,12 @@ end
 
 local USEFUL = { green = true, unknown = true }
 
--- « next » (Prochain conseillé) : le meilleur spot vert du moment, celui débloqué le plus
--- récemment (palier le plus haut : plus de chances de gagner un point), plus le prochain
--- spot à débloquer (rougeâtre de plus petit palier). « Utiles », lui, montre tous les verts.
+-- « next » (Prochain conseillé) : tous les spots verts, plus le prochain spot à débloquer
+-- (rougeâtre de plus petit palier). « Utiles », lui, ne montre que les verts.
 -- best : "green", "red" (rien de vert), "unknown" (compétence introuvable) ou "gray".
 local function NextSpots()
     local green, red, unknown = {}, {}, {}
-    local gTop, rLow = -1, 999
+    local rLow = 999
     for _, s in ipairs(SPOTS) do
         if FactionOK(s) then
             local g, r
@@ -131,7 +130,7 @@ local function NextSpots()
                 elseif c == "unknown" then unknown[#unknown + 1] = s; break end
             end
             if g then
-                if g > gTop then gTop, green = g, { s } elseif g == gTop then green[#green + 1] = s end
+                green[#green + 1] = s
             elseif r then
                 if r < rLow then rLow, red = r, { s } elseif r == rLow then red[#red + 1] = s end
             end
@@ -807,7 +806,7 @@ modeTitle:SetText(T("Spots affichés", "Spots shown"))
 local MODES = {
     { "useful", T("Utiles", "Useful"), T("ceux qui rapportent encore des points", "those that still give points") },
     { "all", T("Tous", "All"), T("colorés selon votre compétence", "colored by your skill") },
-    { "next", T("Prochain conseillé", "Recommended next"), T("le meilleur spot du moment et le prochain à débloquer", "the best spot now and the next one to unlock") },
+    { "next", T("Prochain conseillé", "Recommended next"), T("les spots utiles et le prochain à débloquer", "useful spots and the next one to unlock") },
 }
 local radios = {}
 for i, m in ipairs(MODES) do
