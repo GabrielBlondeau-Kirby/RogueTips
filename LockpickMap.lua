@@ -784,10 +784,13 @@ local function CheckBox(anchor, y, label, tip, key)
     local text = cb:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
     text:SetPoint("LEFT", cb, "RIGHT", 4, 1)
     text:SetText(label)
+    -- Deux colonnes : les textes ne débordent pas sur la voisine (coupés par « … »).
+    text:SetWidth(330); text:SetJustifyH("LEFT"); text:SetWordWrap(false)
     if tip then
         local note = cb:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
         note:SetPoint("TOPLEFT", text, "BOTTOMLEFT", 0, -2)
         note:SetText(tip)
+        note:SetWidth(330); note:SetJustifyH("LEFT"); note:SetWordWrap(false)
     end
     cb:SetScript("OnClick", function(self) cfg[key] = self:GetChecked() and true or false; Refresh() end)
     refreshers[#refreshers + 1] = function() cb:SetChecked(cfg[key]) end
@@ -795,8 +798,8 @@ local function CheckBox(anchor, y, label, tip, key)
 end
 
 local cbPins = CheckBox(skillLine, -14, T("Afficher les spots sur la carte du monde", "Show spots on the world map"),
-    T("Cercle coloré selon votre compétence ; survolez l'icône pour le détail.",
-      "Circle colored by your skill; hover the icon for details."), "pins")
+    T("Couleur selon votre compétence ; survol : le détail.",
+      "Colored by your skill; hover for details."), "pins")
 
 -- Modes à droite des cases, pour laisser la place à la grille des spots.
 local modeTitle = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
