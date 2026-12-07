@@ -389,7 +389,13 @@ local function PinEnter(self)
     GameTooltip:Show()
 end
 
-local function Area(canvas)
+-- Niveau de cadre : au-dessus du dessin d'OpenMap quand sa carte assemblée est affichée.
+-- (Les niveaux de cadre de la carte sont verrouillés en combat : on ne les touche pas alors.)
+local function Level(f, level)
+    if f:GetFrameLevel() ~= level and not InCombatLockdown() then f:SetFrameLevel(level) end
+end
+
+local function Area(canvas, base)
     usedAreas = usedAreas + 1
     local a = areas[usedAreas]
     if not a then
@@ -400,11 +406,11 @@ local function Area(canvas)
         areas[usedAreas] = a
     end
     a:SetParent(canvas)
-    a:SetFrameLevel(canvas:GetFrameLevel() + 1990)
+    Level(a, base)
     return a
 end
 
-local function Pin(canvas)
+local function Pin(canvas, base)
     usedPins = usedPins + 1
     local p = pins[usedPins]
     if not p then
@@ -419,7 +425,7 @@ local function Pin(canvas)
         pins[usedPins] = p
     end
     p:SetParent(canvas)
-    p:SetFrameLevel(canvas:GetFrameLevel() + 2000)
+    Level(p, base + 10)
     return p
 end
 
@@ -449,6 +455,28 @@ local function SpotIcon(spot)
     return POCKET_ICON
 end
 
+-- OpenMap (carte du monde d'un seul tenant) : le cadre de la carte reste celui de la zone
+-- « hôte » sous la vue, et le reste du monde déborde autour. Ses fonctions convertissent une
+-- position de zone en position sur ce cadre (OpenMapAPI, docs/api.md d'OpenMap).
+local function Stitched()
+    local om = OpenMapAPI
+    return om and om.IsStitched and om.IsStitched() and om.WorldFromMap and om.MapFromWorld and true or false
+end
+
+-- Position (0..1) d'un point d'une zone sur le cadre de la carte affichée ; nil s'il n'y est pas.
+local function ToCanvas(m, x, y, host, stitched)
+    if not stitched then
+        if m == host then return x, y end
+        return
+    end
+    if m == host then return x, y end
+    local u, v = OpenMapAPI.WorldFromMap(m, x, y)
+    if not u then return end
+    local cx, cy = OpenMapAPI.MapFromWorld(host, u, v)
+    if not cx or cx < -1 or cx > 2 or cy < -1 or cy > 2 then return end  -- loin de la vue
+    return cx, cy
+end
+
 local function Refresh()
     for i = 1, usedAreas do areas[i]:Hide() end
     for i = 1, usedPins do pins[i]:Hide() end
@@ -459,25 +487,41 @@ local function Refresh()
     if not canvas or not map then return end
     local sc = WorldMapFrame.ScrollContainer
     local inv = 1 / ((sc and sc.GetCanvasScale and sc:GetCanvasScale()) or 1)
-    local w = canvas:GetWidth()
+    local w, h = canvas:GetSize()
+    if not w or w == 0 then return end
+    local stitched = Stitched()
+    local base = canvas:GetFrameLevel() + 1990
+    if stitched and OpenMapAPI.ArtTopLevel then
+        local top = OpenMapAPI.ArtTopLevel()
+        if top and top + 2 > base then base = top + 2 end
+    end
 
     for spot in pairs(VisibleSpots()) do
-        if spot.map == map then
+        local x, y = ToCanvas(spot.map, spot.x / 100, spot.y / 100, map, stitched)
+        if x then
+            -- Rayon : mesuré sur la carte affichée (l'échelle d'OpenMap n'est pas celle de la zone).
+            local size = spot.r * 2 * w
+            if spot.map ~= map then
+                local ex = ToCanvas(spot.map, spot.x / 100 + spot.r, spot.y / 100, map, stitched)
+                size = ex and math.abs(ex - x) * 2 * w or 0
+            end
             local color = SpotColor(spot)
             local c = COLORS[color]
-            local a = Area(canvas)
-            a.tex:SetVertexColor(c[1], c[2], c[3], 0.22)
-            Place(a, canvas, spot.x / 100, spot.y / 100, spot.r * 2 * w, 1)
-            local p = Pin(canvas)
+            if size > 0 then
+                local a = Area(canvas, base)
+                a.tex:SetVertexColor(c[1], c[2], c[3], 0.22)
+                Place(a, canvas, x, y, size, 1)
+            end
+            local p = Pin(canvas, base)
             SetPin(p, SpotIcon(spot), color, 26, 1, function(tt) SpotTooltip(tt, spot) end)
-            Place(p, canvas, spot.x / 100, spot.y / 100, 26, inv)
+            Place(p, canvas, x, y, 26, inv)
             -- Petit badge bourse quand le spot offre aussi du Vol à la tire.
             local pocket
             for _, src in ipairs(spot.sources) do if src.kind == "pickpocket" then pocket = src end end
             if pocket and SpotIcon(spot) ~= POCKET_ICON then
-                local b = Pin(canvas)
+                local b = Pin(canvas, base)
                 SetPin(b, POCKET_ICON, SourceColor(pocket), 16, 1, function(tt) SpotTooltip(tt, spot) end)
-                Place(b, canvas, spot.x / 100 + 12 * inv / w, spot.y / 100 + 10 * inv / canvas:GetHeight(), 16, inv)
+                Place(b, canvas, x + 12 * inv / w, y + 10 * inv / h, 16, inv)
             end
         end
     end
@@ -486,23 +530,25 @@ local function Refresh()
         local now = time()
         for _, c in pairs(rec.chests) do
             for _, s in ipairs(c.spawns) do
-                if s.m == map then
+                local x, y = ToCanvas(s.m, s.x, s.y, map, stitched)
+                if x then
                     local recent = now - s.t < (c.respawn or DEFAULT_RESPAWN)
-                    local p = Pin(canvas)
+                    local p = Pin(canvas, base)
                     SetPin(p, CHEST_ICON, recent and "gray" or "yellow", 14, recent and 0.5 or 1,
                         function(tt) ChestTooltip(tt, c, s) end)
-                    Place(p, canvas, s.x, s.y, 14, inv)
+                    Place(p, canvas, x, y, 14, inv)
                 end
             end
         end
         for id, st in pairs(rec.steals) do
             for _, s in ipairs(st.spots) do
-                if s.m == map then
-                    local p = Pin(canvas)
+                local x, y = ToCanvas(s.m, s.x, s.y, map, stitched)
+                if x then
+                    local p = Pin(canvas, base)
                     local j = JUNKBOX[id]
                     SetPin(p, POCKET_ICON, j and SourceColor(j) or "unknown", 14, 1,
                         function(tt) StealTooltip(tt, id, st, s) end)
-                    Place(p, canvas, s.x, s.y, 14, inv)
+                    Place(p, canvas, x, y, 14, inv)
                 end
             end
         end
@@ -517,6 +563,14 @@ local function HookMap()
     WorldMapFrame:HookScript("OnShow", Refresh)
     for _, method in ipairs({ "OnMapChanged", "OnCanvasScaleChanged", "OnCanvasSizeChanged" }) do
         if WorldMapFrame[method] then hooksecurefunc(WorldMapFrame, method, Refresh) end
+    end
+    -- OpenMap : redessiner quand sa vue bouge ou qu'il passe de sa carte à celle de Blizzard.
+    local om = OpenMapAPI
+    if om and om.RegisterCallback then
+        local function Again() Refresh() end
+        om.RegisterCallback(lp, "OpenMap_ViewChanged", Again)
+        om.RegisterCallback(lp, "OpenMap_StitchedChanged", Again)
+        om.RegisterCallback(lp, "OpenMap_Showing", Again)
     end
 end
 
