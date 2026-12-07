@@ -593,6 +593,10 @@ SlashCmdList.ROGUETIPS = function(msg)
     elseif msg == "debug" then
         debug = not debug
         Print("debug " .. (debug and T("activé", "on") or T("désactivé", "off")) .. ".")
+    elseif msg == "crochetage" or msg == "lockpick" then
+        if ns.lockpick then ns.lockpick.PrintNext() end
+    elseif msg == "crochetage debug" or msg == "lockpick debug" then
+        if ns.lockpick then ns.lockpick.ToggleDebug() end
     else
         OpenPanel()
     end

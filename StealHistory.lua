@@ -76,7 +76,7 @@ end
 -- Vol à la tire ouvre une fenêtre de butin, comme un cadavre. On considère
 -- que c'est un vol si elle s'ouvre moins de 2 s après l'envoi du sort.
 
-local castAt, castTarget = 0, nil
+local castAt, castTarget, castLevel = 0, nil, nil
 local stealing = false     -- fenêtre de butin du vol ouverte
 local windowEnd = 0        -- fin de la période où les messages du chat sont « volés »
 local moneyBefore = 0      -- argent au moment du sort
@@ -191,6 +191,10 @@ local function Add(entry)
     if entry.money then db.total = (db.total or 0) + entry.money end
     Record(entry)
     if ns.steal.OnSteal then ns.steal.OnSteal() end
+    -- Coffrets volés : relevé de la position pour la carte de crochetage (LockpickMap.lua).
+    if entry.link and ns.lockpick and ns.lockpick.OnSteal then
+        ns.lockpick.OnSteal(entry.link, castTarget, castLevel)
+    end
     -- On ouvre d'abord : OnShow remplit la liste, et une erreur dans la mise
     -- à jour ne peut plus empêcher l'ouverture.
     local f = StealHistoryFrame
@@ -1301,6 +1305,13 @@ ev:SetScript("OnEvent", function(_, event, ...)
             lastCast = castAt
             moneyBefore = GetMoney()
             castTarget = Readable(target) or Readable((UnitName("target")))
+            -- Niveau de la cible : la macro vise l'ennemi survolé, sinon la cible.
+            local unit = "target"
+            local over = Readable((UnitName("mouseover")))
+            if castTarget and over and over == castTarget and UnitCanAttack("player", "mouseover") then
+                unit = "mouseover"
+            end
+            castLevel = Readable(UnitLevel(unit))
         end
     elseif event == "UNIT_SPELLCAST_FAILED" then
         local _, _, spellID = ...
