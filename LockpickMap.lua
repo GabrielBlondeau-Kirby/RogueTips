@@ -692,7 +692,7 @@ statsText:SetWidth(500)
 
 ---------------------------------------------------------------------------
 -- Grille des prochains spots : 3 cartes par ligne. Chaque carte : nom et zone,
--- puis la carte de la zone autour du spot | une capture d'écran du lieu.
+-- puis la carte de la zone autour du spot.
 ---------------------------------------------------------------------------
 
 local nextTitle = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
@@ -708,11 +708,9 @@ gridScroll:SetScrollChild(grid)
 local gridEmpty = grid:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
 gridEmpty:SetPoint("TOPLEFT", 4, -4)
 
-local COLS, CARD_W, CARD_H, GAP = 3, 220, 122, 8
-local THUMB_W, THUMB_H = 104, 70
+local COLS, CARD_W, CARD_H, GAP = 3, 220, 140, 8
+local THUMB_W, THUMB_H = 208, 90
 local MAP_ZOOM = 2           -- la vignette montre la moitié de la zone, centrée sur le spot
-local SHOTS = ns.lockpickShots or {}
-local SHOT_PATH = "Interface\\AddOns\\RogueTips\\Media\\Spots\\"
 
 -- Vignette de carte : les tuiles de la zone, découpées autour du spot, et son cercle.
 local function MapThumb(parent)
@@ -745,12 +743,14 @@ local function FillMap(f, spot)
         return
     end
     f.none:Hide()
-    -- Fenêtre vue : 1/MAP_ZOOM de la zone, centrée sur le spot sans sortir de la carte.
+    -- Fenêtre vue : 1/MAP_ZOOM de la largeur de la zone (la hauteur suit le format de la
+    -- vignette), centrée sur le spot sans sortir de la carte.
     local vw = 1 / MAP_ZOOM
-    local cx = math.min(math.max(spot.x / 100, vw / 2), 1 - vw / 2)
-    local cy = math.min(math.max(spot.y / 100, vw / 2), 1 - vw / 2)
     local scale = THUMB_W / (L.layerWidth * vw)
-    local ox, oy = (cx - vw / 2) * L.layerWidth * scale, (cy - vw / 2) * L.layerHeight * scale
+    local vh = math.min(1, THUMB_H / scale / L.layerHeight)
+    local cx = math.min(math.max(spot.x / 100, vw / 2), 1 - vw / 2)
+    local cy = math.min(math.max(spot.y / 100, vh / 2), 1 - vh / 2)
+    local ox, oy = (cx - vw / 2) * L.layerWidth * scale, (cy - vh / 2) * L.layerHeight * scale
     local cols = math.ceil(L.layerWidth / L.tileWidth)
     local tw, th = L.tileWidth * scale, L.tileHeight * scale
     for i, file in ipairs(files) do
@@ -802,17 +802,6 @@ local function Card(i)
     c.zone:SetWordWrap(false)
     c.map = MapThumb(c)
     c.map:SetPoint("BOTTOMLEFT", 6, 6)
-    c.shot = c:CreateTexture(nil, "ARTWORK")
-    c.shot:SetSize(THUMB_W, THUMB_H)
-    c.shot:SetPoint("BOTTOMRIGHT", -6, 6)
-    c.shot:SetTexCoord(0, 1, 0, 341 / 512)  -- image 512x341 dans un TGA 512x512 (tools\spot-shot.ps1)
-    c.shotBack = c:CreateTexture(nil, "BACKGROUND", nil, 1)
-    c.shotBack:SetAllPoints(c.shot)
-    c.shotBack:SetColorTexture(0, 0, 0, 0.6)
-    c.noShot = c:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-    c.noShot:SetPoint("CENTER", c.shot)
-    c.noShot:SetWidth(THUMB_W - 8)
-    c.noShot:SetText(T("Pas encore\nde capture", "No screenshot\nyet"))
     c:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         SpotTooltip(GameTooltip, self.spot)
@@ -842,10 +831,6 @@ local function FillGrid()
         c.name:SetText(Hex(SpotColor(s)) .. Txt(s) .. "|r")
         c.zone:SetText(("%s  |cff888888(%d–%d)|r"):format(info and info.name or "?", lo, hi))
         FillMap(c.map, s)
-        local has = SHOTS[s.id]
-        c.shot:SetShown(has and true or false)
-        if has then c.shot:SetTexture(SHOT_PATH .. s.id) end
-        c.noShot:SetShown(not has)
         c:Show()
     end
     for i = #list + 1, #cards do cards[i]:Hide() end
