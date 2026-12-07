@@ -644,8 +644,9 @@ local cbPins = CheckBox(skillLine, -14, T("Afficher les spots sur la carte du mo
     T("Cercle coloré selon votre compétence ; survolez l'icône pour le détail.",
       "Circle colored by your skill; hover the icon for details."), "pins")
 
+-- Modes à droite des cases, pour laisser la place à la grille des spots.
 local modeTitle = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-modeTitle:SetPoint("TOPLEFT", cbPins, "BOTTOMLEFT", 4, -26)
+modeTitle:SetPoint("TOPLEFT", skillLine, "BOTTOMLEFT", 380, -16)
 modeTitle:SetText(T("Spots affichés", "Spots shown"))
 
 local MODES = {
@@ -659,7 +660,14 @@ for i, m in ipairs(MODES) do
     r:SetPoint("TOPLEFT", modeTitle, "BOTTOMLEFT", 0, -8 - (i - 1) * 22)
     local text = r:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
     text:SetPoint("LEFT", r, "RIGHT", 4, 0)
-    text:SetText(m[2] .. "  |cff888888— " .. m[3] .. "|r")
+    text:SetText(m[2])
+    r:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(m[2])
+        GameTooltip:AddLine(m[3], 1, 1, 1)
+        GameTooltip:Show()
+    end)
+    r:SetScript("OnLeave", GameTooltip_Hide)
     r:SetScript("OnClick", function()
         cfg.mode = m[1]
         for _, o in ipairs(radios) do o:SetChecked(o.mode == cfg.mode) end
@@ -672,34 +680,184 @@ refreshers[#refreshers + 1] = function() for _, o in ipairs(radios) do o:SetChec
 
 local cbFaction = CheckBox(radios[#radios], -14, T("Montrer aussi les spots de l'autre faction", "Also show the other faction's spots"),
     nil, "otherFaction")
-cbFaction:SetPoint("TOPLEFT", radios[#radios], "BOTTOMLEFT", -4, -14)
+cbFaction:SetPoint("TOPLEFT", cbPins, "BOTTOMLEFT", 0, -20)
 local cbRecorded = CheckBox(cbFaction, -6, T("Montrer les coffres et coffrets relevés", "Show recorded chests and junkboxes"),
-    T("Petites icônes : coffres ouverts (grisés tant qu'ils ne sont pas revenus) et lieux des coffrets volés.",
-      "Small icons: opened chests (grayed until they respawn) and where junkboxes were stolen."), "recorded")
+    T("Coffres ouverts (grisés jusqu'au retour) et lieux des coffrets volés.",
+      "Opened chests (grayed until respawn) and where junkboxes were stolen."), "recorded")
+
+local statsText = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+statsText:SetPoint("TOPLEFT", cbRecorded, "BOTTOMLEFT", 4, -30)
+statsText:SetJustifyH("LEFT")
+statsText:SetWidth(500)
+
+---------------------------------------------------------------------------
+-- Grille des prochains spots : 3 cartes par ligne. Chaque carte : nom et zone,
+-- puis la carte de la zone autour du spot | une capture d'écran du lieu.
+---------------------------------------------------------------------------
 
 local nextTitle = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-nextTitle:SetPoint("TOPLEFT", cbRecorded, "BOTTOMLEFT", 4, -30)
+nextTitle:SetPoint("TOPLEFT", statsText, "BOTTOMLEFT", 0, -16)
 nextTitle:SetText(T("Prochains spots conseillés", "Recommended next spots"))
-local nextText = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-nextText:SetPoint("TOPLEFT", nextTitle, "BOTTOMLEFT", 0, -8)
-nextText:SetWidth(640)
-nextText:SetJustifyH("LEFT")
-nextText:SetSpacing(3)
 
-local statsTitle = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-statsTitle:SetPoint("TOPLEFT", nextText, "BOTTOMLEFT", 0, -24)
-statsTitle:SetText(T("Relevés", "Records"))
-local statsText = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-statsText:SetPoint("TOPLEFT", statsTitle, "BOTTOMLEFT", 0, -8)
-statsText:SetWidth(640)
-statsText:SetJustifyH("LEFT")
+local gridScroll = CreateFrame("ScrollFrame", nil, panel, "UIPanelScrollFrameTemplate")
+gridScroll:SetPoint("TOPLEFT", nextTitle, "BOTTOMLEFT", -4, -8)
+gridScroll:SetPoint("BOTTOMRIGHT", -28, 6)
+local grid = CreateFrame("Frame", nil, gridScroll)
+grid:SetSize(680, 10)
+gridScroll:SetScrollChild(grid)
+local gridEmpty = grid:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+gridEmpty:SetPoint("TOPLEFT", 4, -4)
+
+local COLS, CARD_W, CARD_H, GAP = 3, 220, 122, 8
+local THUMB_W, THUMB_H = 104, 70
+local MAP_ZOOM = 2           -- la vignette montre la moitié de la zone, centrée sur le spot
+local SHOTS = ns.lockpickShots or {}
+local SHOT_PATH = "Interface\\AddOns\\RogueTips\\Media\\Spots\\"
+
+-- Vignette de carte : les tuiles de la zone, découpées autour du spot, et son cercle.
+local function MapThumb(parent)
+    local f = CreateFrame("Frame", nil, parent)
+    f:SetSize(THUMB_W, THUMB_H)
+    f:SetClipsChildren(true)
+    local back = f:CreateTexture(nil, "BACKGROUND")
+    back:SetAllPoints()
+    back:SetColorTexture(0, 0, 0, 0.6)
+    f.tiles = {}
+    f.ring = Masked(CreateFrame("Frame", nil, f), "OVERLAY")
+    f.ring:GetParent():SetFrameLevel(f:GetFrameLevel() + 2)
+    f.ring:SetTexture("Interface\\Buttons\\WHITE8X8")
+    f.dot = f.ring:GetParent():CreateTexture(nil, "OVERLAY", nil, 2)
+    f.dot:SetSize(14, 14)
+    f.none = f:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    f.none:SetPoint("CENTER")
+    f.none:SetText(T("Carte indisponible", "No map"))
+    return f
+end
+
+local function FillMap(f, spot)
+    for _, t in ipairs(f.tiles) do t:Hide() end
+    local layers = C_Map.GetMapArtLayers and C_Map.GetMapArtLayers(spot.map)
+    local L = layers and layers[1]
+    local files = L and C_Map.GetMapArtLayerTextures and C_Map.GetMapArtLayerTextures(spot.map, 1)
+    local ringFrame = f.ring:GetParent()
+    if not (L and files and #files > 0 and L.layerWidth > 0) then
+        f.none:Show(); ringFrame:Hide()
+        return
+    end
+    f.none:Hide()
+    -- Fenêtre vue : 1/MAP_ZOOM de la zone, centrée sur le spot sans sortir de la carte.
+    local vw = 1 / MAP_ZOOM
+    local cx = math.min(math.max(spot.x / 100, vw / 2), 1 - vw / 2)
+    local cy = math.min(math.max(spot.y / 100, vw / 2), 1 - vw / 2)
+    local scale = THUMB_W / (L.layerWidth * vw)
+    local ox, oy = (cx - vw / 2) * L.layerWidth * scale, (cy - vw / 2) * L.layerHeight * scale
+    local cols = math.ceil(L.layerWidth / L.tileWidth)
+    local tw, th = L.tileWidth * scale, L.tileHeight * scale
+    for i, file in ipairs(files) do
+        local t = f.tiles[i]
+        if not t then t = f:CreateTexture(nil, "ARTWORK"); f.tiles[i] = t end
+        t:SetTexture(file)
+        t:SetSize(tw, th)
+        t:ClearAllPoints()
+        t:SetPoint("TOPLEFT", ((i - 1) % cols) * tw - ox, -math.floor((i - 1) / cols) * th + oy)
+        t:Show()
+    end
+    -- Le spot sur la vignette.
+    local px = spot.x / 100 * L.layerWidth * scale - ox
+    local py = spot.y / 100 * L.layerHeight * scale - oy
+    local c = COLORS[SpotColor(spot)] or COLORS.unknown
+    local d = math.max(12, spot.r * 2 * L.layerWidth * scale)
+    ringFrame:SetSize(d, d)
+    ringFrame:ClearAllPoints()
+    ringFrame:SetPoint("CENTER", f, "TOPLEFT", px, -py)
+    ringFrame:Show()
+    f.ring:SetVertexColor(c[1], c[2], c[3], 0.45)
+    f.dot:SetTexture(SpotIcon(spot))
+    f.dot:SetPoint("CENTER", ringFrame, "CENTER")
+end
+
+local cards = {}
+local function Card(i)
+    if cards[i] then return cards[i] end
+    local c = CreateFrame("Button", nil, grid, "BackdropTemplate")
+    c:SetSize(CARD_W, CARD_H)
+    c:SetPoint("TOPLEFT", ((i - 1) % COLS) * (CARD_W + GAP), -math.floor((i - 1) / COLS) * (CARD_H + GAP))
+    if c.SetBackdrop then
+        c:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", tile = true, tileSize = 16, edgeSize = 12,
+            insets = { left = 3, right = 3, top = 3, bottom = 3 } })
+        c:SetBackdropColor(0.05, 0.05, 0.05, 0.85)
+        c:SetBackdropBorderColor(0.55, 0.45, 0.25)
+    end
+    c:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+    c.name = c:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    c.name:SetPoint("TOPLEFT", 8, -7)
+    c.name:SetPoint("RIGHT", -8, 0)
+    c.name:SetJustifyH("LEFT")
+    c.name:SetWordWrap(false)
+    c.zone = c:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    c.zone:SetPoint("TOPLEFT", c.name, "BOTTOMLEFT", 0, -3)
+    c.zone:SetPoint("RIGHT", -8, 0)
+    c.zone:SetJustifyH("LEFT")
+    c.zone:SetWordWrap(false)
+    c.map = MapThumb(c)
+    c.map:SetPoint("BOTTOMLEFT", 6, 6)
+    c.shot = c:CreateTexture(nil, "ARTWORK")
+    c.shot:SetSize(THUMB_W, THUMB_H)
+    c.shot:SetPoint("BOTTOMRIGHT", -6, 6)
+    c.shot:SetTexCoord(0, 1, 0, 341 / 512)  -- image 512x341 dans un TGA 512x512 (tools\spot-shot.ps1)
+    c.shotBack = c:CreateTexture(nil, "BACKGROUND", nil, 1)
+    c.shotBack:SetAllPoints(c.shot)
+    c.shotBack:SetColorTexture(0, 0, 0, 0.6)
+    c.noShot = c:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    c.noShot:SetPoint("CENTER", c.shot)
+    c.noShot:SetWidth(THUMB_W - 8)
+    c.noShot:SetText(T("Pas encore\nde capture", "No screenshot\nyet"))
+    c:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        SpotTooltip(GameTooltip, self.spot)
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine(T("Clic : ouvrir la carte de la zone", "Click: open the zone's map"), 0.6, 0.6, 0.6)
+        GameTooltip:Show()
+    end)
+    c:SetScript("OnLeave", GameTooltip_Hide)
+    c:SetScript("OnClick", function(self)
+        if not WorldMapFrame then return end
+        if not WorldMapFrame:IsShown() then ToggleWorldMap() end
+        if WorldMapFrame.SetMapID then WorldMapFrame:SetMapID(self.spot.map) end
+    end)
+    cards[i] = c
+    return c
+end
+
+local function FillGrid()
+    local list = NextSpots()
+    gridEmpty:SetShown(#list == 0)
+    gridEmpty:SetText(T("Aucun spot : la compétence est au maximum.", "No spot: skill is maxed."))
+    for i, s in ipairs(list) do
+        local c = Card(i)
+        c.spot = s
+        local info = C_Map.GetMapInfo and C_Map.GetMapInfo(s.map)
+        local lo, hi = SpotRange(s)
+        c.name:SetText(Hex(SpotColor(s)) .. Txt(s) .. "|r")
+        c.zone:SetText(("%s  |cff888888(%d–%d)|r"):format(info and info.name or "?", lo, hi))
+        FillMap(c.map, s)
+        local has = SHOTS[s.id]
+        c.shot:SetShown(has and true or false)
+        if has then c.shot:SetTexture(SHOT_PATH .. s.id) end
+        c.noShot:SetShown(not has)
+        c:Show()
+    end
+    for i = #list + 1, #cards do cards[i]:Hide() end
+    grid:SetHeight(math.max(10, math.ceil(#list / COLS) * (CARD_H + GAP)))
+end
 
 local function Stats()
     local types, opens, spawns, steals = 0, 0, 0, 0
     for _, c in pairs(rec.chests) do types, opens, spawns = types + 1, opens + c.n, spawns + #c.spawns end
     for _, st in pairs(rec.steals) do steals = steals + st.n end
-    return (T("%d ouvertures de coffres (%d types, %d emplacements) · %d coffrets volés",
-        "%d chest opens (%d types, %d locations) · %d junkboxes stolen")):format(opens, types, spawns, steals)
+    return (T("Relevés : %d ouvertures de coffres (%d types, %d emplacements) · %d coffrets volés",
+        "Records: %d chest opens (%d types, %d locations) · %d junkboxes stolen")):format(opens, types, spawns, steals)
 end
 
 StaticPopupDialogs.ROGUETIPS_LOCKPICK_CLEAR = {
@@ -715,7 +873,8 @@ StaticPopupDialogs.ROGUETIPS_LOCKPICK_CLEAR = {
 }
 local clear = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
 clear:SetSize(200, 24)
-clear:SetPoint("TOPLEFT", statsText, "BOTTOMLEFT", -2, -12)
+clear:SetSize(160, 22)
+clear:SetPoint("LEFT", statsText, "LEFT", 520, 0)
 clear:SetText(T("Effacer les relevés", "Clear records"))
 clear:SetScript("OnClick", function() StaticPopup_Show("ROGUETIPS_LOCKPICK_CLEAR") end)
 
@@ -723,7 +882,7 @@ panel:SetScript("OnShow", function()
     ReadSkill()
     skillLine:SetText(SkillText())
     for _, f in ipairs(refreshers) do f() end
-    nextText:SetText(NextText())
+    FillGrid()
     statsText:SetText(Stats())
 end)
 
