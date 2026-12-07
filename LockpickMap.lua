@@ -1,0 +1,745 @@
+-- LockpickMap (module de RogueTips) : spots de crochetage sur la carte du monde.
+--  1. Repères des spots (LockpickData.lua), colorés selon la compétence de Crochetage.
+--  2. Relevé automatique : position et contenu des coffres ouverts après un Crochetage,
+--     position, cible et niveau des coffrets obtenus par Vol à la tire (via StealHistory).
+--  3. Minuteur : temps écoulé depuis l'ouverture d'un coffre, réapparition estimée.
+--  4. Page « Crochetage » de la fenêtre de réglages.
+-- Les relevés sont partagés entre personnages (RogueTipsDB.lockpickMap) pour pouvoir
+-- être fusionnés dans les données d'une prochaine version.
+
+local ADDON, ns = ...
+ns.modules = ns.modules or {}  -- exécutés par Init.lua, une fois la langue choisie connue
+ns.onLoad = ns.onLoad or {}
+ns.modules[#ns.modules + 1] = function()
+local _, class = UnitClass("player")
+if class ~= "ROGUE" then return end
+
+local FR = ns.lang == "frFR"
+local function T(fr, en) return FR and fr or en end
+local function Print(msg) print("|cff33ff99RogueTips|r : " .. msg) end
+local function Secret(v) return issecretvalue and issecretvalue(v) end
+local function Readable(v)
+    if Secret(v) or v == nil or v == "" then return nil end
+    return v
+end
+
+local SPOTS = ns.lockpickSpots or {}
+local JUNKBOX = ns.lockpickJunkboxes or {}
+local PICK_LOCK = 1804
+local CHEST_NEAR = 0.002   -- deux ouvertures plus proches = le même coffre
+local STEAL_NEAR = 0.02    -- regroupement des coffrets volés
+local DEFAULT_RESPAWN = 600 -- tant que la réapparition n'est pas connue (s)
+
+local DEFAULTS = { pins = true, mode = "useful", recorded = true, otherFaction = false }
+local cfg = CopyTable(DEFAULTS)
+local rec = { chests = {}, steals = {} }
+local lp = {}
+ns.lockpick = lp
+
+local debug = false
+local function Debug(msg) if debug then Print("|cffaaaaaa[crochetage] " .. msg .. "|r") end end
+
+---------------------------------------------------------------------------
+-- Compétence et couleurs
+---------------------------------------------------------------------------
+
+-- Nom de la ligne de compétence selon la langue du client.
+local SKILL_NAMES = { Lockpicking = true, Crochetage = true, Schlossknacken = true,
+    ["Forzar cerraduras"] = true, ["Взлом замков"] = true }
+local skill  -- nil tant qu'elle n'est pas trouvée
+
+local function ReadSkill()
+    skill = nil
+    if not GetNumSkillLines then return end
+    for i = 1, GetNumSkillLines() do
+        local name, header, _, rank = GetSkillLineInfo(i)
+        if not header and name and SKILL_NAMES[name] then skill = rank or 0 return end
+    end
+end
+
+local COLORS = {
+    red = { 1, 0.15, 0.15 }, orange = { 1, 0.5, 0.25 }, yellow = { 1, 1, 0 },
+    green = { 0.25, 0.75, 0.25 }, gray = { 0.55, 0.55, 0.55 }, unknown = { 1, 1, 1 },
+}
+local RANK = { orange = 1, yellow = 2, green = 3, unknown = 4, red = 5, gray = 6 }
+
+-- Rouge : pas encore possible. Orange → vert : de moins en moins de points. Gris : plus rien.
+local function SourceColor(src)
+    if not skill then return "unknown" end
+    if skill < src.req then return "red" end
+    if skill >= src.max then return "gray" end
+    local f = (skill - src.req) / math.max(1, src.max - src.req)
+    return (f < 0.5 and "orange") or (f < 0.8 and "yellow") or "green"
+end
+
+local function SpotColor(spot)
+    local best = "gray"
+    for _, src in ipairs(spot.sources) do
+        local c = SourceColor(src)
+        if RANK[c] < RANK[best] then best = c end
+    end
+    return best
+end
+
+local function SpotRange(spot)
+    local lo, hi = 999, 0
+    for _, src in ipairs(spot.sources) do lo, hi = math.min(lo, src.req), math.max(hi, src.max) end
+    return lo, hi
+end
+
+local function Hex(c) local v = COLORS[c]; return ("|cff%02x%02x%02x"):format(v[1] * 255, v[2] * 255, v[3] * 255) end
+local function Txt(t) return t and (FR and t.fr or t.en) end
+
+---------------------------------------------------------------------------
+-- Quels spots montrer (option « mode »)
+---------------------------------------------------------------------------
+
+local function FactionOK(spot)
+    if cfg.otherFaction or not spot.faction then return true end
+    return spot.faction == UnitFactionGroup("player")
+end
+
+local USEFUL = { orange = true, yellow = true, green = true, unknown = true }
+
+-- « next » : les spots de la meilleure couleur disponible ; à défaut,
+-- les prochains à débloquer (rouges de plus petit palier).
+local function NextSpots()
+    local best, list = "gray", {}
+    for _, s in ipairs(SPOTS) do
+        if FactionOK(s) then
+            local c = SpotColor(s)
+            if RANK[c] < RANK[best] then best, list = c, { s }
+            elseif c == best then list[#list + 1] = s end
+        end
+    end
+    if best == "gray" then return {}, best end
+    if best == "red" then
+        local lo = 999
+        for _, s in ipairs(list) do lo = math.min(lo, (SpotRange(s))) end
+        local keep = {}
+        for _, s in ipairs(list) do if SpotRange(s) == lo then keep[#keep + 1] = s end end
+        list = keep
+    end
+    return list, best
+end
+
+local function VisibleSpots()
+    if cfg.mode == "next" then
+        local set = {}
+        for _, s in ipairs((NextSpots())) do set[s] = true end
+        return set
+    end
+    local set = {}
+    for _, s in ipairs(SPOTS) do
+        if FactionOK(s) and (cfg.mode == "all" or USEFUL[SpotColor(s)]) then set[s] = true end
+    end
+    return set
+end
+
+---------------------------------------------------------------------------
+-- Relevés
+---------------------------------------------------------------------------
+
+local function PlayerPos()
+    if not (C_Map and C_Map.GetBestMapForUnit) then return end
+    local m = C_Map.GetBestMapForUnit("player")
+    local p = m and C_Map.GetPlayerMapPosition(m, "player")
+    if not p then return end
+    local x, y = p:GetXY()
+    if not x or (x == 0 and y == 0) then return end
+    return m, math.floor(x * 10000 + 0.5) / 10000, math.floor(y * 10000 + 0.5) / 10000
+end
+
+local function Near(list, m, x, y, d)
+    for _, s in ipairs(list) do
+        if s.m == m and (s.x - x) ^ 2 + (s.y - y) ^ 2 < d * d then return s end
+    end
+end
+
+local function ItemID(link) return link and tonumber(link:match("item:(%d+)")) end
+
+-- Coffre ouvert : on attend le butin qui suit un Crochetage réussi (2 min max).
+local pickName, pickAt = nil, 0
+local looting, lootHandled, lootEnd = nil, false, 0
+local moneyBefore = 0
+
+local function OnLoot()
+    if lootHandled then return end
+    lootHandled = true
+    if GetTime() - pickAt > 120 or not GetLootSourceInfo then return end
+    local guid = Readable(GetLootSourceInfo(1))
+    if not guid then return end
+    local kind, _, _, _, _, id = strsplit("-", guid)
+    id = tonumber(id)
+    if kind ~= "GameObject" or not id then
+        Debug("butin hors coffre au sol : " .. tostring(kind))
+        return
+    end
+    pickAt = 0
+    local c = rec.chests[id] or { n = 0, money = 0, loot = {}, spawns = {} }
+    rec.chests[id] = c
+    c.name = pickName or c.name
+    c.n = c.n + 1
+    for i = 1, GetNumLootItems() do
+        local link = Readable(GetLootSlotLink(i))
+        local itemID = ItemID(link)
+        if itemID then
+            local _, _, qty = GetLootSlotInfo(i)
+            local it = c.loot[itemID] or { n = 0 }
+            it.n, it.link = it.n + (tonumber(qty) or 1), link
+            c.loot[itemID] = it
+        end
+    end
+    local m, x, y = PlayerPos()
+    if m then
+        local s = Near(c.spawns, m, x, y, CHEST_NEAR)
+        local now = time()
+        if s then
+            local gap = now - (s.t or now)
+            -- Réapparition : le plus court délai observé entre deux ouvertures du même coffre.
+            if gap > 60 and (not c.respawn or gap < c.respawn) then c.respawn = gap end
+            s.n, s.t = s.n + 1, now
+        else
+            c.spawns[#c.spawns + 1] = { m = m, x = x, y = y, n = 1, t = now }
+        end
+    end
+    looting, moneyBefore = c, GetMoney()
+    Debug(("coffre %s (%d) relevé en %s %.3f %.3f"):format(tostring(c.name), id, tostring(m), x or 0, y or 0))
+    if lp.Refresh then lp.Refresh() end
+end
+
+-- Appelé par StealHistory pour chaque objet volé.
+function lp.OnSteal(link, target, level)
+    local id = ItemID(link)
+    if not id or not JUNKBOX[id] then return end
+    local m, x, y = PlayerPos()
+    if not m then return end
+    local st = rec.steals[id] or { n = 0, spots = {} }
+    rec.steals[id] = st
+    st.n, st.link = st.n + 1, link
+    local s = Near(st.spots, m, x, y, STEAL_NEAR)
+    if not s then
+        s = { m = m, x = x, y = y, n = 0, targets = {} }
+        st.spots[#st.spots + 1] = s
+    end
+    -- Centre du groupe : moyenne des positions.
+    s.x = (s.x * s.n + x) / (s.n + 1)
+    s.y = (s.y * s.n + y) / (s.n + 1)
+    s.n = s.n + 1
+    if target then s.targets[target] = (s.targets[target] or 0) + 1 end
+    level = tonumber(level)
+    if level and level > 0 then
+        s.lo = math.min(s.lo or level, level)
+        s.hi = math.max(s.hi or level, level)
+    end
+    Debug(("coffret %d volé sur %s (niv. %s)"):format(id, tostring(target), tostring(level)))
+    if lp.Refresh then lp.Refresh() end
+end
+
+---------------------------------------------------------------------------
+-- Infobulles
+---------------------------------------------------------------------------
+
+local function Ago(sec)
+    if sec < 60 then return T("moins d'une minute", "less than a minute") end
+    if sec < 3600 then return ("%d min"):format(sec / 60) end
+    if sec < 86400 then return ("%d h"):format(sec / 3600) end
+    return ("%d " .. T("j", "d")):format(sec / 86400)
+end
+
+local function Coins(c)
+    if GetCoinTextureString then return GetCoinTextureString(c) end
+    return ("%dg %ds %dc"):format(c / 10000, (c / 100) % 100, c % 100)
+end
+
+local function BoxName(id)
+    local name = GetItemInfo and GetItemInfo(id)
+    return name or (JUNKBOX[id] and JUNKBOX[id].en) or ("#" .. id)
+end
+
+-- Butin cumulé, trié du plus fréquent au plus rare.
+local function AddLoot(tt, loot, opens, money)
+    local list = {}
+    for _, it in pairs(loot) do list[#list + 1] = it end
+    table.sort(list, function(a, b) return a.n > b.n end)
+    for i = 1, math.min(6, #list) do
+        tt:AddDoubleLine("  " .. (list[i].link or "?"), ("× %d"):format(list[i].n), 1, 1, 1, 0.8, 0.8, 0.8)
+    end
+    if #list > 6 then tt:AddLine(("  … +%d"):format(#list - 6), 0.6, 0.6, 0.6) end
+    if money and money > 0 and opens > 0 then
+        tt:AddLine("  " .. T("Pièces en moyenne : ", "Average coins: ") .. Coins(math.floor(money / opens)), 1, 1, 1)
+    end
+end
+
+-- Coffres relevés dont une ouverture tombe dans le cercle du spot.
+local function ChestsInSpot(spot)
+    local loot, opens, money, n = {}, 0, 0, 0
+    for _, c in pairs(rec.chests) do
+        for _, s in ipairs(c.spawns) do
+            if s.m == spot.map and (s.x - spot.x / 100) ^ 2 + (s.y - spot.y / 100) ^ 2 < spot.r * spot.r then
+                n = n + 1
+                opens, money = opens + c.n, money + c.money
+                for id, it in pairs(c.loot) do
+                    local l = loot[id] or { n = 0, link = it.link }
+                    l.n = l.n + it.n
+                    loot[id] = l
+                end
+                break
+            end
+        end
+    end
+    return loot, opens, money, n
+end
+
+local function SpotTooltip(tt, spot)
+    tt:AddLine(Txt(spot), 1, 0.82, 0)
+    local info = C_Map.GetMapInfo and C_Map.GetMapInfo(spot.map)
+    if info then tt:AddLine(info.name, 0.7, 0.7, 0.7) end
+    for _, src in ipairs(spot.sources) do
+        local c = Hex(SourceColor(src))
+        local range = ("%d–%d"):format(src.req, src.max)
+        if src.kind == "chest" then
+            local where = src.fr and (" (" .. (FR and src.fr or src.en) .. ")") or ""
+            tt:AddDoubleLine(c .. src.name .. where .. "|r", c .. range .. "|r")
+        elseif src.kind == "door" then
+            tt:AddDoubleLine(c .. T("Portes verrouillées", "Locked doors") .. "|r", c .. range .. "|r")
+        else
+            tt:AddDoubleLine(c .. T("Vol à la tire : ", "Pick Pocket: ") .. (FR and src.fr or src.en)
+                .. (" (%s %d–%d)"):format(T("niv.", "lvl"), src.lo, src.hi) .. "|r", c .. range .. "|r")
+            tt:AddLine("  → " .. BoxName(src.box), 0.8, 0.8, 0.8)
+        end
+    end
+    local lo, hi = SpotRange(spot)
+    tt:AddLine((T("Niveau du personnage : %d pour commencer, %d pour finir",
+        "Character level: %d to start, %d to finish")):format(math.max(16, math.ceil(lo / 5)), math.ceil(hi / 5)), 0.8, 0.8, 0.8)
+    if spot.faction then tt:AddLine(spot.faction == "Alliance" and FACTION_ALLIANCE or FACTION_HORDE, 0.6, 0.6, 1) end
+    if spot.underwater then tt:AddLine(T("Sous l'eau", "Underwater"), 0.4, 0.7, 1) end
+    if spot.elites then tt:AddLine(T("Élites dangereux", "Dangerous elites"), 1, 0.4, 0.4) end
+    if spot.instance then tt:AddLine(T("Donjon", "Dungeon"), 1, 0.6, 0.2) end
+    if spot.camped then tt:AddLine(T("Souvent campé par d'autres voleurs", "Often camped by other rogues"), 1, 0.6, 0.2) end
+    if spot.note then tt:AddLine(Txt(spot.note), 1, 1, 1, true) end
+
+    local loot, opens, money, n = ChestsInSpot(spot)
+    if opens > 0 then
+        tt:AddLine(" ")
+        tt:AddLine((T("Contenu relevé (%d ouvertures, %d coffres) :", "Recorded loot (%d opens, %d chests):")):format(opens, n), 1, 0.82, 0)
+        AddLoot(tt, loot, opens, money)
+    else
+        tt:AddLine(T("Contenu : inconnu (aucun coffre relevé ici)", "Loot: unknown (no chest recorded here)"), 0.6, 0.6, 0.6)
+    end
+end
+
+local function ChestTooltip(tt, c, s)
+    tt:AddLine(c.name or T("Coffre", "Chest"), 1, 0.82, 0)
+    local now = time()
+    tt:AddLine((T("Ouvert il y a %s (%d fois ici)", "Opened %s ago (%d times here)")):format(Ago(now - s.t), s.n), 1, 1, 1)
+    if c.respawn then
+        local left = c.respawn - (now - s.t)
+        tt:AddLine((T("Réapparition estimée : ~%s", "Estimated respawn: ~%s")):format(Ago(c.respawn)), 0.8, 0.8, 0.8)
+        if left > 0 then tt:AddLine((T("Revient dans ~%s", "Back in ~%s")):format(Ago(left)), 1, 0.6, 0.2) end
+    else
+        tt:AddLine(T("Réapparition : inconnue (ouvrir le même coffre deux fois)",
+            "Respawn: unknown (open the same chest twice)"), 0.6, 0.6, 0.6)
+    end
+    tt:AddLine((T("Contenu relevé (%d ouvertures) :", "Recorded loot (%d opens):")):format(c.n), 1, 0.82, 0)
+    AddLoot(tt, c.loot, c.n, c.money)
+end
+
+local function StealTooltip(tt, id, st, s)
+    tt:AddLine(st.link or BoxName(id), 1, 0.82, 0)
+    tt:AddLine((T("Volé %d fois ici", "Stolen %d times here")):format(s.n), 1, 1, 1)
+    if s.lo then tt:AddLine((T("Monstres niv. %d–%d", "Mobs lvl %d–%d")):format(s.lo, s.hi), 0.8, 0.8, 0.8) end
+    local list = {}
+    for name, n in pairs(s.targets) do list[#list + 1] = { name, n } end
+    table.sort(list, function(a, b) return a[2] > b[2] end)
+    for i = 1, math.min(5, #list) do
+        tt:AddDoubleLine("  " .. list[i][1], ("× %d"):format(list[i][2]), 1, 1, 1, 0.8, 0.8, 0.8)
+    end
+end
+
+---------------------------------------------------------------------------
+-- Repères sur la carte du monde
+---------------------------------------------------------------------------
+-- Cadres posés sur le canevas de la carte : les cercles suivent le zoom,
+-- les icônes gardent leur taille à l'écran (échelle inverse du canevas).
+
+local CHEST_ICON = "Interface\\Icons\\INV_Box_02"
+local DOOR_ICON = "Interface\\Icons\\INV_Misc_Key_03"
+local POCKET_ICON = "Interface\\Icons\\INV_Misc_Bag_11"
+local MASK = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
+
+local areas, pins, usedAreas, usedPins = {}, {}, 0, 0
+
+local function Masked(frame, layer, size)
+    local t = frame:CreateTexture(nil, layer)
+    t:SetPoint("CENTER")
+    if size then t:SetSize(size, size) else t:SetAllPoints() end
+    if frame.CreateMaskTexture then
+        local m = frame:CreateMaskTexture()
+        m:SetTexture(MASK, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+        m:SetAllPoints(t)
+        t:AddMaskTexture(m)
+    end
+    return t
+end
+
+local function PinEnter(self)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    self.fill(GameTooltip)
+    GameTooltip:Show()
+end
+
+local function Area(canvas)
+    usedAreas = usedAreas + 1
+    local a = areas[usedAreas]
+    if not a then
+        a = CreateFrame("Frame", nil, canvas)
+        a:EnableMouse(false)
+        a.tex = Masked(a, "BACKGROUND")
+        a.tex:SetTexture("Interface\\Buttons\\WHITE8X8")
+        areas[usedAreas] = a
+    end
+    a:SetParent(canvas)
+    a:SetFrameLevel(canvas:GetFrameLevel() + 1990)
+    return a
+end
+
+local function Pin(canvas)
+    usedPins = usedPins + 1
+    local p = pins[usedPins]
+    if not p then
+        p = CreateFrame("Frame", nil, canvas)
+        p.ring = Masked(p, "BACKGROUND")
+        p.ring:SetTexture("Interface\\Buttons\\WHITE8X8")
+        p.icon = Masked(p, "ARTWORK", 1)
+        p:EnableMouse(true)
+        if p.SetMouseClickEnabled then p:SetMouseClickEnabled(false) end  -- les clics vont à la carte
+        p:SetScript("OnEnter", PinEnter)
+        p:SetScript("OnLeave", GameTooltip_Hide)
+        pins[usedPins] = p
+    end
+    p:SetParent(canvas)
+    p:SetFrameLevel(canvas:GetFrameLevel() + 2000)
+    return p
+end
+
+local function Place(f, canvas, x, y, size, scale)
+    local w, h = canvas:GetSize()
+    f:SetScale(scale)
+    f:SetSize(size, size)
+    f:ClearAllPoints()
+    f:SetPoint("CENTER", canvas, "TOPLEFT", x * w / scale, -y * h / scale)
+    f:Show()
+end
+
+local function SetPin(p, icon, color, size, alpha, fill)
+    local c = COLORS[color] or COLORS.unknown
+    p.ring:SetVertexColor(c[1], c[2], c[3], 1)
+    p.icon:SetTexture(icon)
+    p.icon:SetSize(size - 6, size - 6)
+    p:SetAlpha(alpha or 1)
+    p.fill = fill
+end
+
+local function SpotIcon(spot)
+    local kinds = {}
+    for _, src in ipairs(spot.sources) do kinds[src.kind] = true end
+    if kinds.door then return DOOR_ICON end
+    if kinds.chest then return CHEST_ICON end
+    return POCKET_ICON
+end
+
+local function Refresh()
+    for i = 1, usedAreas do areas[i]:Hide() end
+    for i = 1, usedPins do pins[i]:Hide() end
+    usedAreas, usedPins = 0, 0
+    if not cfg.pins or not WorldMapFrame or not WorldMapFrame:IsShown() then return end
+    local canvas = WorldMapFrame.GetCanvas and WorldMapFrame:GetCanvas()
+    local map = WorldMapFrame.GetMapID and WorldMapFrame:GetMapID()
+    if not canvas or not map then return end
+    local sc = WorldMapFrame.ScrollContainer
+    local inv = 1 / ((sc and sc.GetCanvasScale and sc:GetCanvasScale()) or 1)
+    local w = canvas:GetWidth()
+
+    for spot in pairs(VisibleSpots()) do
+        if spot.map == map then
+            local color = SpotColor(spot)
+            local c = COLORS[color]
+            local a = Area(canvas)
+            a.tex:SetVertexColor(c[1], c[2], c[3], 0.22)
+            Place(a, canvas, spot.x / 100, spot.y / 100, spot.r * 2 * w, 1)
+            local p = Pin(canvas)
+            SetPin(p, SpotIcon(spot), color, 26, 1, function(tt) SpotTooltip(tt, spot) end)
+            Place(p, canvas, spot.x / 100, spot.y / 100, 26, inv)
+            -- Petit badge bourse quand le spot offre aussi du Vol à la tire.
+            local pocket
+            for _, src in ipairs(spot.sources) do if src.kind == "pickpocket" then pocket = src end end
+            if pocket and SpotIcon(spot) ~= POCKET_ICON then
+                local b = Pin(canvas)
+                SetPin(b, POCKET_ICON, SourceColor(pocket), 16, 1, function(tt) SpotTooltip(tt, spot) end)
+                Place(b, canvas, spot.x / 100 + 12 * inv / w, spot.y / 100 + 10 * inv / canvas:GetHeight(), 16, inv)
+            end
+        end
+    end
+
+    if cfg.recorded then
+        local now = time()
+        for _, c in pairs(rec.chests) do
+            for _, s in ipairs(c.spawns) do
+                if s.m == map then
+                    local recent = now - s.t < (c.respawn or DEFAULT_RESPAWN)
+                    local p = Pin(canvas)
+                    SetPin(p, CHEST_ICON, recent and "gray" or "yellow", 14, recent and 0.5 or 1,
+                        function(tt) ChestTooltip(tt, c, s) end)
+                    Place(p, canvas, s.x, s.y, 14, inv)
+                end
+            end
+        end
+        for id, st in pairs(rec.steals) do
+            for _, s in ipairs(st.spots) do
+                if s.m == map then
+                    local p = Pin(canvas)
+                    local j = JUNKBOX[id]
+                    SetPin(p, POCKET_ICON, j and SourceColor(j) or "unknown", 14, 1,
+                        function(tt) StealTooltip(tt, id, st, s) end)
+                    Place(p, canvas, s.x, s.y, 14, inv)
+                end
+            end
+        end
+    end
+end
+lp.Refresh = Refresh
+
+local hooked = false
+local function HookMap()
+    if hooked or not WorldMapFrame then return end
+    hooked = true
+    WorldMapFrame:HookScript("OnShow", Refresh)
+    for _, method in ipairs({ "OnMapChanged", "OnCanvasScaleChanged", "OnCanvasSizeChanged" }) do
+        if WorldMapFrame[method] then hooksecurefunc(WorldMapFrame, method, Refresh) end
+    end
+end
+
+---------------------------------------------------------------------------
+-- Prochains spots (page d'options et /roguetips crochetage)
+---------------------------------------------------------------------------
+
+local function NextText()
+    local list = NextSpots()
+    if #list == 0 then return T("Aucun spot : la compétence est au maximum.", "No spot: skill is maxed.") end
+    local lines = {}
+    for _, s in ipairs(list) do
+        local info = C_Map.GetMapInfo and C_Map.GetMapInfo(s.map)
+        local lo, hi = SpotRange(s)
+        lines[#lines + 1] = ("%s%s|r — %s (%d–%d)"):format(Hex(SpotColor(s)), Txt(s), info and info.name or "?", lo, hi)
+    end
+    return table.concat(lines, "\n")
+end
+
+local function SkillText()
+    if not skill then return T("Compétence de Crochetage : introuvable (ouvrez l'onglet Compétences).",
+        "Lockpicking skill: not found (open the Skills tab).") end
+    return (T("Compétence de Crochetage : %d (maximum %d au niveau %d)", "Lockpicking skill: %d (max %d at level %d)"))
+        :format(skill, math.min(300, UnitLevel("player") * 5), UnitLevel("player"))
+end
+
+function lp.PrintNext()
+    ReadSkill()
+    Print(SkillText())
+    for line in NextText():gmatch("[^\n]+") do Print(line) end
+end
+
+---------------------------------------------------------------------------
+-- Page « Crochetage » de la fenêtre de réglages
+---------------------------------------------------------------------------
+
+local panel = CreateFrame("Frame")
+panel.name = T("Crochetage", "Lockpicking")
+
+local title = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+title:SetPoint("TOPLEFT", 16, -16)
+title:SetText(panel.name)
+
+local subtitle = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+subtitle:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
+subtitle:SetText(T("Spots de coffres et de Vol à la tire sur la carte du monde, relevés en jeu.",
+    "Chest and Pick Pocket spots on the world map, recorded in game."))
+
+local skillLine = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+skillLine:SetPoint("TOPLEFT", subtitle, "BOTTOMLEFT", 0, -14)
+
+local refreshers = {}
+local function CheckBox(anchor, y, label, tip, key)
+    local cb = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
+    cb:SetSize(26, 26)
+    cb:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, y)
+    local text = cb:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    text:SetPoint("LEFT", cb, "RIGHT", 4, 1)
+    text:SetText(label)
+    if tip then
+        local note = cb:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+        note:SetPoint("TOPLEFT", text, "BOTTOMLEFT", 0, -2)
+        note:SetText(tip)
+    end
+    cb:SetScript("OnClick", function(self) cfg[key] = self:GetChecked() and true or false; Refresh() end)
+    refreshers[#refreshers + 1] = function() cb:SetChecked(cfg[key]) end
+    return cb
+end
+
+local cbPins = CheckBox(skillLine, -14, T("Afficher les spots sur la carte du monde", "Show spots on the world map"),
+    T("Cercle coloré selon votre compétence ; survolez l'icône pour le détail.",
+      "Circle colored by your skill; hover the icon for details."), "pins")
+
+local modeTitle = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+modeTitle:SetPoint("TOPLEFT", cbPins, "BOTTOMLEFT", 4, -26)
+modeTitle:SetText(T("Spots affichés", "Spots shown"))
+
+local MODES = {
+    { "useful", T("Utiles", "Useful"), T("ceux qui rapportent encore des points", "those that still give points") },
+    { "all", T("Tous", "All"), T("colorés selon votre compétence", "colored by your skill") },
+    { "next", T("Prochain conseillé", "Recommended next"), T("le ou les meilleurs pour vous maintenant", "the best ones for you right now") },
+}
+local radios = {}
+for i, m in ipairs(MODES) do
+    local r = CreateFrame("CheckButton", nil, panel, "UIRadioButtonTemplate")
+    r:SetPoint("TOPLEFT", modeTitle, "BOTTOMLEFT", 0, -8 - (i - 1) * 22)
+    local text = r:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    text:SetPoint("LEFT", r, "RIGHT", 4, 0)
+    text:SetText(m[2] .. "  |cff888888— " .. m[3] .. "|r")
+    r:SetScript("OnClick", function()
+        cfg.mode = m[1]
+        for _, o in ipairs(radios) do o:SetChecked(o.mode == cfg.mode) end
+        Refresh()
+    end)
+    r.mode = m[1]
+    radios[i] = r
+end
+refreshers[#refreshers + 1] = function() for _, o in ipairs(radios) do o:SetChecked(o.mode == cfg.mode) end end
+
+local cbFaction = CheckBox(radios[#radios], -14, T("Montrer aussi les spots de l'autre faction", "Also show the other faction's spots"),
+    nil, "otherFaction")
+cbFaction:SetPoint("TOPLEFT", radios[#radios], "BOTTOMLEFT", -4, -14)
+local cbRecorded = CheckBox(cbFaction, -6, T("Montrer les coffres et coffrets relevés", "Show recorded chests and junkboxes"),
+    T("Petites icônes : coffres ouverts (grisés tant qu'ils ne sont pas revenus) et lieux des coffrets volés.",
+      "Small icons: opened chests (grayed until they respawn) and where junkboxes were stolen."), "recorded")
+
+local nextTitle = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+nextTitle:SetPoint("TOPLEFT", cbRecorded, "BOTTOMLEFT", 4, -30)
+nextTitle:SetText(T("Prochains spots conseillés", "Recommended next spots"))
+local nextText = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+nextText:SetPoint("TOPLEFT", nextTitle, "BOTTOMLEFT", 0, -8)
+nextText:SetWidth(640)
+nextText:SetJustifyH("LEFT")
+nextText:SetSpacing(3)
+
+local statsTitle = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+statsTitle:SetPoint("TOPLEFT", nextText, "BOTTOMLEFT", 0, -24)
+statsTitle:SetText(T("Relevés", "Records"))
+local statsText = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+statsText:SetPoint("TOPLEFT", statsTitle, "BOTTOMLEFT", 0, -8)
+statsText:SetWidth(640)
+statsText:SetJustifyH("LEFT")
+
+local function Stats()
+    local types, opens, spawns, steals = 0, 0, 0, 0
+    for _, c in pairs(rec.chests) do types, opens, spawns = types + 1, opens + c.n, spawns + #c.spawns end
+    for _, st in pairs(rec.steals) do steals = steals + st.n end
+    return (T("%d ouvertures de coffres (%d types, %d emplacements) · %d coffrets volés",
+        "%d chest opens (%d types, %d locations) · %d junkboxes stolen")):format(opens, types, spawns, steals)
+end
+
+StaticPopupDialogs.ROGUETIPS_LOCKPICK_CLEAR = {
+    text = T("Effacer tous les relevés de crochetage (coffres et coffrets volés) ? C'est définitif.",
+             "Delete all lockpicking records (chests and stolen junkboxes)? This cannot be undone."),
+    button1 = YES or "Yes", button2 = NO or "No",
+    OnAccept = function()
+        wipe(rec.chests); wipe(rec.steals)
+        Refresh()
+        if panel:IsShown() then panel:GetScript("OnShow")(panel) end
+    end,
+    timeout = 0, whileDead = true, hideOnEscape = true,
+}
+local clear = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+clear:SetSize(200, 24)
+clear:SetPoint("TOPLEFT", statsText, "BOTTOMLEFT", -2, -12)
+clear:SetText(T("Effacer les relevés", "Clear records"))
+clear:SetScript("OnClick", function() StaticPopup_Show("ROGUETIPS_LOCKPICK_CLEAR") end)
+
+panel:SetScript("OnShow", function()
+    ReadSkill()
+    skillLine:SetText(SkillText())
+    for _, f in ipairs(refreshers) do f() end
+    nextText:SetText(NextText())
+    statsText:SetText(Stats())
+end)
+
+---------------------------------------------------------------------------
+-- Événements
+---------------------------------------------------------------------------
+
+local ev = CreateFrame("Frame")
+local didLoad = false
+ev:RegisterEvent("ADDON_LOADED")
+ev:RegisterEvent("PLAYER_ENTERING_WORLD")
+ev:RegisterEvent("SKILL_LINES_CHANGED")
+ev:RegisterUnitEvent("UNIT_SPELLCAST_SENT", "player")
+ev:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
+ev:RegisterEvent("LOOT_READY")
+ev:RegisterEvent("LOOT_OPENED")
+ev:RegisterEvent("LOOT_CLOSED")
+ev:RegisterEvent("PLAYER_MONEY")
+ev:SetScript("OnEvent", function(_, event, ...)
+    if event == "ADDON_LOADED" then
+        if ... ~= ADDON or didLoad then return end
+        didLoad = true
+        RogueTipsDB = RogueTipsDB or {}
+        local saved = RogueTipsDB.lockpickMap or {}
+        RogueTipsDB.lockpickMap = saved
+        saved.cfg = saved.cfg or {}
+        for k, v in pairs(DEFAULTS) do if saved.cfg[k] == nil then saved.cfg[k] = v end end
+        saved.chests = saved.chests or {}
+        saved.steals = saved.steals or {}
+        cfg, rec = saved.cfg, saved
+        ns.Options.AddPage(panel, panel.name, "Interface\\Icons\\Spell_Nature_MoonKey", 4)
+        HookMap()
+    elseif event == "PLAYER_ENTERING_WORLD" then
+        HookMap()
+        ReadSkill()
+    elseif event == "SKILL_LINES_CHANGED" then
+        local before = skill
+        ReadSkill()
+        if skill ~= before then Refresh() end
+    elseif event == "UNIT_SPELLCAST_SENT" then
+        local _, target, _, spellID = ...
+        if spellID == PICK_LOCK then pickName = Readable(target) end
+    elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+        local _, _, spellID = ...
+        if spellID == PICK_LOCK then pickAt = GetTime() end
+    elseif event == "LOOT_READY" or event == "LOOT_OPENED" then
+        OnLoot()
+    elseif event == "LOOT_CLOSED" then
+        lootHandled = false
+        if looting then lootEnd = GetTime() + 2 end  -- l'argent arrive parfois après
+    elseif event == "PLAYER_MONEY" then
+        if looting then
+            local gained = GetMoney() - moneyBefore
+            moneyBefore = GetMoney()
+            if gained > 0 then looting.money = looting.money + gained end
+            if lootEnd > 0 and GetTime() > lootEnd then looting, lootEnd = nil, 0 end
+        end
+    end
+end)
+
+-- Fin de la fenêtre d'argent même si PLAYER_MONEY ne revient pas.
+C_Timer.NewTicker(5, function()
+    if looting and lootEnd > 0 and GetTime() > lootEnd then looting, lootEnd = nil, 0 end
+end)
+
+function lp.ToggleDebug()
+    debug = not debug
+    Print("debug " .. T("crochetage ", "lockpicking ") .. (debug and T("activé", "on") or T("désactivé", "off")) .. ".")
+end
+
+-- Les SavedVariables sont chargées : Init.lua rejoue ADDON_LOADED pour ce module.
+ns.onLoad[#ns.onLoad + 1] = function() ev:GetScript("OnEvent")(ev, "ADDON_LOADED", ADDON) end
+end

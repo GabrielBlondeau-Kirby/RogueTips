@@ -14,4 +14,6 @@ Options.lua
 StealHistory.lua
 StealJournal.lua
 DamageText.lua
+LockpickData.lua
+LockpickMap.lua
 Init.lua
