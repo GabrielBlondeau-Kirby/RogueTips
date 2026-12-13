@@ -1,0 +1,23 @@
+name: check
+# À chaque PR et à chaque push sur main : syntaxe Lua 5.1 (celle du jeu) de tous les fichiers,
+# et présence de chaque fichier listé dans le .toc.
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Syntaxe Lua
+        run: |
+          sudo apt-get install -y -qq lua5.1 >/dev/null
+          for f in *.lua; do luac5.1 -p "$f" && echo "ok $f"; done
+      - name: Fichiers du .toc présents
+        run: |
+          grep -v '^#' RogueTips.toc | sed 's/\r$//' | grep -v '^\s*$' | while read -r f; do
+            test -f "$f" || { echo "manque : $f"; exit 1; }
+          done
