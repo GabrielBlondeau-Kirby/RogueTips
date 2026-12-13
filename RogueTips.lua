@@ -525,6 +525,7 @@ end
 
 mm:SetScript("OnClick", function(_, button)
     if button == "RightButton" and ns.steal and ns.steal.ToggleJournal then ns.steal.ToggleJournal()
+    elseif IsShiftKeyDown() and ns.steal and ns.steal.Toggle then ns.steal.Toggle()
     else OpenPanel() end
 end)
 mm:SetScript("OnDragStart", function(self)
@@ -541,6 +542,7 @@ mm:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_LEFT")
     GameTooltip:SetText("RogueTips", 0.2, 1, 0.6)
     GameTooltip:AddLine(T("Clic gauche : réglages", "Left-click: settings"), 1, 1, 1)
+    GameTooltip:AddLine(T("Maj + clic gauche : vols de la session", "Shift + left-click: this session's steals"), 1, 1, 1)
     GameTooltip:AddLine(T("Clic droit : journal du voleur", "Right-click: thief's journal"), 1, 1, 1)
     GameTooltip:AddLine(T("Glisser : déplacer autour de la minimap", "Drag: move around the minimap"), 0.6, 0.6, 0.6)
     GameTooltip:Show()

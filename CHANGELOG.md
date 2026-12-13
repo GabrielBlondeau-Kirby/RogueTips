@@ -4,6 +4,7 @@
 
 - Lockpicking: points gained this session (skill before and after, time, chests opened, junkboxes stolen) in the Lockpicking settings and in `/roguetips crochetage`, with your last 5 sessions per character. A `/reload` or coming back within 30 minutes continues the same session.
 - Automatic releases: each version tag builds the zip, creates the GitHub release and uploads it to CurseForge.
+- Minimap icon: Shift + left-click shows or hides the Pick Pocket window (this session's steals).
 
 ## 0.9.0
 
