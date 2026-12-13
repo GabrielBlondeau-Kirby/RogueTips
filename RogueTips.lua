@@ -501,8 +501,8 @@ mmBg:SetSize(20, 20)
 mmBg:SetPoint("TOPLEFT", 7, -5)
 
 local mmIcon = mm:CreateTexture(nil, "ARTWORK")
-mmIcon:SetSize(19, 19)  -- un peu plus grand que l'usuel 17 : le logo remplit le rond
-mmIcon:SetPoint("TOPLEFT", 7, -5)
+mmIcon:SetSize(21, 21)  -- plus grand que l'usuel 17 : le logo remplit le rond (le cercle doré passe par-dessus)
+mmIcon:SetPoint("TOPLEFT", 6, -4)
 if SetPortraitToTexture then SetPortraitToTexture(mmIcon, "Interface\\AddOns\\RogueTips\\Media\\logo-small")
 else mmIcon:SetTexture("Interface\\AddOns\\RogueTips\\Media\\logo-small") end
 
