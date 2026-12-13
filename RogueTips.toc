@@ -10,6 +10,7 @@
 ## OptionalDeps: OpenMap
 ## X-License: MIT
 ## X-Website: https://github.com/GabrielBlondeau-Kirby/RogueTips
+## X-Curse-Project-ID: 1872874
 
 RogueTips.lua
 Locales.lua
