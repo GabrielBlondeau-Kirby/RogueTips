@@ -1,5 +1,9 @@
 # RogueTips
 
+## 0.10.0
+
+- Minimap icon: Shift + left-click shows or hides the Pick Pocket window (this session's steals).
+
 ## 0.9.0
 
 First public release.
