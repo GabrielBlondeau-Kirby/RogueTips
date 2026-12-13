@@ -480,7 +480,7 @@ end)
 
 -- Première page de la fenêtre de réglages (Options.lua).
 local function RegisterPanel()
-    ns.Options.AddPage(panel, T("Général", "General"), "Interface\\AddOns\\RogueTips\\Media\\logo", 1)
+    ns.Options.AddPage(panel, T("Général", "General"), "Interface\\AddOns\\RogueTips\\Media\\logo-small", 1)
 end
 
 local function OpenPanel() ns.Options.Toggle(panel) end
@@ -501,10 +501,10 @@ mmBg:SetSize(20, 20)
 mmBg:SetPoint("TOPLEFT", 7, -5)
 
 local mmIcon = mm:CreateTexture(nil, "ARTWORK")
-mmIcon:SetSize(17, 17)
-mmIcon:SetPoint("TOPLEFT", 7, -6)
-if SetPortraitToTexture then SetPortraitToTexture(mmIcon, "Interface\\AddOns\\RogueTips\\Media\\logo")
-else mmIcon:SetTexture("Interface\\AddOns\\RogueTips\\Media\\logo") end
+mmIcon:SetSize(19, 19)  -- un peu plus grand que l'usuel 17 : le logo remplit le rond
+mmIcon:SetPoint("TOPLEFT", 7, -5)
+if SetPortraitToTexture then SetPortraitToTexture(mmIcon, "Interface\\AddOns\\RogueTips\\Media\\logo-small")
+else mmIcon:SetTexture("Interface\\AddOns\\RogueTips\\Media\\logo-small") end
 
 local mmBorder = mm:CreateTexture(nil, "OVERLAY")
 mmBorder:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
