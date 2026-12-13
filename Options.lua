@@ -28,7 +28,7 @@ local function BuildWindow()
         window.title = window.TitleContainer and window.TitleContainer.TitleText or window.TitleText
         window.close = window.CloseButton
         local portrait = window.PortraitContainer and window.PortraitContainer.portrait or window.portrait
-        if portrait then portrait:SetTexture("Interface\\Icons\\Ability_Stealth") end
+        if portrait then portrait:SetTexture("Interface\\AddOns\\RogueTips\\Media\\logo") end
     else
         window = CreateFrame("Frame", "RogueTipsOptions", UIParent)
         local back = window:CreateTexture(nil, "BACKGROUND")

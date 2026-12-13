@@ -480,7 +480,7 @@ end)
 
 -- Première page de la fenêtre de réglages (Options.lua).
 local function RegisterPanel()
-    ns.Options.AddPage(panel, T("Général", "General"), "Interface\\Icons\\Ability_Stealth", 1)
+    ns.Options.AddPage(panel, T("Général", "General"), "Interface\\AddOns\\RogueTips\\Media\\logo-small", 1)
 end
 
 local function OpenPanel() ns.Options.Toggle(panel) end
@@ -501,10 +501,10 @@ mmBg:SetSize(20, 20)
 mmBg:SetPoint("TOPLEFT", 7, -5)
 
 local mmIcon = mm:CreateTexture(nil, "ARTWORK")
-mmIcon:SetSize(17, 17)
-mmIcon:SetPoint("TOPLEFT", 7, -6)
-if SetPortraitToTexture then SetPortraitToTexture(mmIcon, "Interface\\Icons\\Ability_Stealth")
-else mmIcon:SetTexture("Interface\\Icons\\Ability_Stealth") end
+mmIcon:SetSize(18, 18)  -- tient dans le cercle doré ; le logo est déjà recadré serré sur le RT
+mmIcon:SetPoint("CENTER", mmBg, "CENTER", 0, 0)
+if SetPortraitToTexture then SetPortraitToTexture(mmIcon, "Interface\\AddOns\\RogueTips\\Media\\logo-small")
+else mmIcon:SetTexture("Interface\\AddOns\\RogueTips\\Media\\logo-small") end
 
 local mmBorder = mm:CreateTexture(nil, "OVERLAY")
 mmBorder:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
