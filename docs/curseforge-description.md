@@ -43,6 +43,17 @@ Find where to level Lockpicking, and see what you have already opened:
 - **Movable panel on the world map** listing where to level right now. Hidden in dungeons, raids and battlegrounds, and can be turned off.
 - **Works with OpenMap**: spots follow its seamless world map.
 
+## Poisons
+
+Never fight with an empty weapon again:
+
+- **Status icons for both weapons**: current poison, time and charges left, red when low. In a row or a column, **movable in Edit Mode**.
+- **One click per weapon**: a button (and a "Poisons" macro for your action bar) applies your set's poison to the weapon that needs it, main hand then off hand.
+- **Poison sets**: for example Instant Poison on the main hand, Deadly Poison on the off hand. Create them without applying anything, share them with a **code**, use them on all your characters.
+- **Your rules**: reapply only under X minutes or Y charges left; use the strongest rank, the weakest, or the one you have the most of.
+- **Alert with sound** in arenas, battlegrounds, raids and dungeons when a weapon lacks poison (sound and volume can be changed).
+- **Stock and reagents**: poisons in your bags by rank, a Craft button, and automatic reagent buying at the poison vendor up to the amounts you choose.
+
 ## Damage numbers
 
 Floating combat numbers styled by **damage type**, so you can tell a crit, a poison tick and a parry apart instantly:
@@ -60,6 +71,7 @@ Floating combat numbers styled by **damage type**, so you can tell a crit, a poi
 | `/roguetips` | Open the settings window |
 | `/roguetips macros` | Rebuild all macros |
 | `/roguetips crochetage` | Print the recommended lockpicking spots in chat |
+| `/roguetips poisons` | Open the Poisons window |
 | `/sh` | Show or hide the Pick Pocket window |
 | `/sh journal` | Open the Thief's Journal |
 | `/sh minimap` | Show or hide its minimap icon |
@@ -84,6 +96,7 @@ RogueTips est conçu pour **WoW Forever**. Chaque module se règle dans une seul
 - **Crochetage au clic droit** sur les coffres verrouillés du sac.
 - **Historique du Vol à la tire** : petite fenêtre à trois onglets (vols récents, statistiques, butin) et grand **Journal du voleur** avec toutes les sessions, archivées par mois. Taille, transparence, éléments affichés, mode compact, **profils partagés entre personnages**.
 - **Carte du crochetage** : spots de coffres, de portes et de vol à la tire sur la carte du monde, en **vert** (fait progresser), **rouge** (compétence trop faible) ou **gris** (plus de points). Relevés automatiques des coffres ouverts et des coffrets volés, coffres grisés jusqu'à leur réapparition, grille des spots dans les réglages, encart déplaçable sur la carte (masqué en instance). **Compatible OpenMap.**
+- **Poisons** : icônes d'état des deux armes (temps et charges, déplaçables dans le Mode Édition), un clic par arme pour appliquer le poison du set, sets avec **code de partage**, seuils de réapplication, choix du rang, alerte sonore en arène, champ de bataille, raid et donjon, stock, bouton Fabriquer et achat automatique des composants.
 - **Chiffres de dégâts** selon 34 types de coups : couleur, taille, gras, icône et animation réglables, avec **aperçu en jeu**.
 
 Commandes : `/roguetips` (réglages), `/sh` (fenêtre du Vol à la tire), `/sh journal` (Journal du voleur), `/rtdmg` (chiffres de dégâts).

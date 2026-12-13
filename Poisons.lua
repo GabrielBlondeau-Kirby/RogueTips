@@ -1,0 +1,1103 @@
+-- Poisons (module de RogueTips) :
+--  1. État des deux armes (poison, temps et charges restants) et stock des sacs.
+--  2. Un bouton sécurisé qui applique le poison du set à l'arme qui en a besoin :
+--     un clic par arme (main droite puis main gauche). Macro « Poisons » : /click.
+--  3. Icônes d'état, une par arme, en ligne ou en colonne, déplaçables dans le
+--     Mode Édition (LibEditMode).
+--  4. Alerte visuelle et sonore en arène, champ de bataille, raid et donjon.
+--  5. Sets (poison par arme), partagés entre personnages, avec un code de partage.
+--  6. Achat automatique des composants chez le marchand ; bouton Fabriquer.
+--  7. Fenêtre Poisons et page « Poisons » de la fenêtre de réglages.
+-- Les armes ne se changent pas en combat (règle du jeu) : le bouton garde ce
+-- qu'il avait préparé avant le combat.
+
+local ADDON, ns = ...
+ns.modules = ns.modules or {}
+ns.onLoad = ns.onLoad or {}
+ns.modules[#ns.modules + 1] = function()
+local _, class = UnitClass("player")
+if class ~= "ROGUE" then return end
+
+local FR = ns.lang == "frFR"
+local function T(fr, en) return FR and fr or en end
+local function Print(msg) print("|cff33ff99RogueTips|r : " .. msg) end
+local function Secret(v) return issecretvalue and issecretvalue(v) end
+
+local FAMILIES, REAGENTS, SOUNDS = ns.poisonFamilies or {}, ns.poisonReagents or {}, ns.poisonSounds or {}
+local SLOTS = { 16, 17 }
+local SLOT_KEY = { [16] = "mh", [17] = "oh" }
+local POISONS_SPELL = 2842
+local ICON = "Interface\\Icons\\Ability_Poisons"
+local LEM = LibStub and LibStub("LibEditMode", true)
+
+local DEFAULTS = {
+    bar = true, vertical = false, scale = 100, point = { "CENTER", "CENTER", 0, -200 },
+    useTime = true, minTime = 5, useCharges = true, minCharges = 10,
+    rank = "strong", lowStock = 5,
+    alertArena = true, alertPvp = true, alertRaid = true, alertParty = true,
+    soundOn = true, sound = 1, volume = 80,
+    autoBuy = false,
+}
+local cfg = CopyTable(DEFAULTS)
+local db = { sets = {}, active = {}, enchants = {}, buy = {} }
+local P = {}           -- fonctions partagées entre les sections
+ns.poisons = P
+
+local byItem, famByKey = {}, {}
+for _, f in ipairs(FAMILIES) do
+    f.label = T(f.fr, f.en)
+    famByKey[f.key] = f
+    for i, id in ipairs(f.ranks) do byItem[id] = { fam = f, rank = i } end
+end
+local ROMAN = { "I", "II", "III", "IV", "V", "VI", "VII", "VIII" }
+
+local function ItemName(id)
+    if C_Item and C_Item.GetItemNameByID then return C_Item.GetItemNameByID(id) end
+    return (GetItemInfo(id))
+end
+local function ItemIcon(id)
+    if C_Item and C_Item.GetItemIconByID then return C_Item.GetItemIconByID(id) end
+    return GetItemIcon and GetItemIcon(id)
+end
+local function Usable(id)
+    local f = (C_Item and C_Item.IsUsableItem) or IsUsableItem
+    if not f then return true end
+    local ok = f(id)
+    return ok ~= false
+end
+local function CharKey() return (UnitName("player") or "?") .. "-" .. (GetRealmName() or "?") end
+
+local function Known()
+    if IsPlayerSpell and IsPlayerSpell(POISONS_SPELL) then return true end
+    if IsSpellKnown and IsSpellKnown(POISONS_SPELL) then return true end
+    return (UnitLevel("player") or 0) >= 20
+end
+
+local function Duration(sec)
+    sec = math.max(0, math.floor(sec))
+    if sec >= 3600 then return ("%dh"):format(math.floor(sec / 3600)) end
+    if sec >= 60 then return ("%dm"):format(math.floor(sec / 60)) end
+    return ("%ds"):format(sec)
+end
+
+---------------------------------------------------------------------------
+-- 1. Stock des sacs et état des armes
+---------------------------------------------------------------------------
+
+local stock = {}  -- itemID -> nombre dans les sacs
+
+function P.ScanBags()
+    wipe(stock)
+    for bag = 0, (NUM_BAG_SLOTS or 4) do
+        local n = (C_Container and C_Container.GetContainerNumSlots or GetContainerNumSlots)(bag) or 0
+        for slot = 1, n do
+            local id, count
+            if C_Container and C_Container.GetContainerItemInfo then
+                local info = C_Container.GetContainerItemInfo(bag, slot)
+                if info then id, count = info.itemID, info.stackCount end
+            else
+                local _, c, _, _, _, _, _, _, _, i = GetContainerItemInfo(bag, slot)
+                id, count = i, c
+            end
+            if id and not Secret(id) then stock[id] = (stock[id] or 0) + (count or 1) end
+        end
+    end
+end
+
+function P.FamilyStock(f)
+    local n = 0
+    for _, id in ipairs(f.ranks) do n = n + (stock[id] or 0) end
+    return n
+end
+
+-- Le poison à utiliser pour une famille, selon le réglage du rang.
+function P.Pick(f)
+    local best, bestRank, bestCount
+    for i, id in ipairs(f.ranks) do
+        local c = stock[id] or 0
+        if c > 0 and Usable(id) then
+            local better = not best
+                or (cfg.rank == "strong" and i > bestRank)
+                or (cfg.rank == "weak" and i < bestRank)
+                or (cfg.rank == "stock" and (c > bestCount or (c == bestCount and i > bestRank)))
+            if better then best, bestRank, bestCount = id, i, c end
+        end
+    end
+    return best
+end
+
+-- Nom du poison écrit dans l'infobulle de l'arme : « Poison instantané VI (30 min) ».
+local scan
+local function TooltipLines(slot)
+    local lines = {}
+    if C_TooltipInfo and C_TooltipInfo.GetInventoryItem then
+        local data = C_TooltipInfo.GetInventoryItem("player", slot)
+        for _, l in ipairs(data and data.lines or {}) do
+            if l.leftText and not Secret(l.leftText) then lines[#lines + 1] = l.leftText end
+        end
+        return lines
+    end
+    scan = scan or CreateFrame("GameTooltip", "RogueTipsPoisonScan", nil, "GameTooltipTemplate")
+    scan:SetOwner(WorldFrame, "ANCHOR_NONE")
+    scan:SetInventoryItem("player", slot)
+    for i = 1, scan:NumLines() do
+        local fs = _G["RogueTipsPoisonScanTextLeft" .. i]
+        local text = fs and fs:GetText()
+        if text and not Secret(text) then lines[#lines + 1] = text end
+    end
+    scan:Hide()
+    return lines
+end
+
+local function TooltipPoison(slot)
+    for _, text in ipairs(TooltipLines(slot)) do
+        for id in pairs(byItem) do
+            local name = ItemName(id)
+            if name and text:sub(1, #name + 2) == name .. " (" then return id end
+        end
+    end
+end
+
+local ItemInfoInstant = GetItemInfoInstant or (C_Item and C_Item.GetItemInfoInstant)
+local function IsWeapon(slot)
+    local id = GetInventoryItemID("player", slot)
+    if not id or Secret(id) then return false end
+    local classID = select(6, ItemInfoInstant(id))
+    return classID == (Enum and Enum.ItemClass and Enum.ItemClass.Weapon or 2)
+end
+
+local weapon = { [16] = { left = 0, charges = 0 }, [17] = { left = 0, charges = 0 } }
+P.weapon = weapon
+
+function P.ReadWeapons()
+    local r = { GetWeaponEnchantInfo() }
+    for i, slot in ipairs(SLOTS) do
+        local w, o = weapon[slot], (i - 1) * 4
+        local has, exp, charges, ench = r[o + 1], r[o + 2], r[o + 3], r[o + 4]
+        if not (Secret(has) or Secret(exp) or Secret(charges) or Secret(ench)) then
+            w.equipped = IsWeapon(slot)
+            w.has = has and true or false
+            w.left = has and (exp or 0) / 1000 or 0
+            w.charges = has and (charges or 0) or 0
+            w.at = GetTime()
+            w.item = nil
+            if has then
+                local item = ench and db.enchants[ench]
+                if not item then
+                    item = TooltipPoison(slot)
+                    if item and ench then db.enchants[ench] = item end
+                end
+                w.item = item
+            end
+        end
+    end
+end
+
+function P.Left(w) return math.max(0, (w.left or 0) - (GetTime() - (w.at or GetTime()))) end
+
+---------------------------------------------------------------------------
+-- 2. Sets et besoins
+---------------------------------------------------------------------------
+
+function P.ActiveName()
+    local name = db.active[CharKey()]
+    if name and db.sets[name] then return name end
+end
+function P.ActiveSet() local n = P.ActiveName(); return n and db.sets[n] end
+
+function P.Wanted(slot)
+    local s = P.ActiveSet()
+    return s and famByKey[s[SLOT_KEY[slot]] or ""]
+end
+
+function P.IsLow(w)
+    if not w.has then return true end
+    if cfg.useTime and P.Left(w) < cfg.minTime * 60 then return true end
+    if cfg.useCharges and w.charges > 0 and w.charges < cfg.minCharges then return true end
+    return false
+end
+
+-- Famille à appliquer sur cette arme maintenant (nil : rien à faire).
+function P.Needs(slot)
+    local w, f = weapon[slot], P.Wanted(slot)
+    if not f or not w.equipped then return nil end
+    if not w.item or byItem[w.item].fam ~= f then return f end
+    if P.IsLow(w) then return f end
+end
+
+-- Arme sans poison ou presque vide (pour l'alerte, avec ou sans set).
+function P.Missing(slot)
+    local w = weapon[slot]
+    if not w.equipped then return false end
+    if P.ActiveSet() then return P.Needs(slot) ~= nil end
+    return P.IsLow(w)
+end
+
+local function Macro(slot, f)
+    local id = f and P.Pick(f)
+    if id then return ("/use item:%d\n/use %d"):format(id, slot), id end
+end
+
+---------------------------------------------------------------------------
+-- 3. Bouton sécurisé « appliquer » et icônes d'état
+---------------------------------------------------------------------------
+
+local CVarBool = GetCVarBool or (C_CVar and C_CVar.GetCVarBool)
+local CLICKS = CVarBool and CVarBool("ActionButtonUseKeyDown") and "AnyDown" or "AnyUp"
+
+-- Ce qui empêche d'appliquer, dit au joueur quand le bouton n'a rien à faire.
+local apply = {}
+local function Explain()
+    if InCombatLockdown() or apply.next then return end
+    if not P.ActiveSet() then
+        Print(T("Aucun set de poisons choisi : ouvrez la fenêtre Poisons (/roguetips poisons).",
+                "No poison set chosen: open the Poisons window (/roguetips poisons)."))
+    elseif apply.reason then
+        Print(apply.reason)
+    end
+end
+
+-- Bouton invisible cliqué par la macro « Poisons » (/click RogueTipsPoisonApply) ;
+-- il écoute l'appui et le relâchement, /click n'envoie que l'un des deux.
+local applyButton = CreateFrame("Button", "RogueTipsPoisonApply", UIParent, "SecureActionButtonTemplate")
+applyButton:SetSize(1, 1)
+applyButton:SetPoint("TOPLEFT", UIParent, "TOPLEFT", -10, 10)
+applyButton:SetAlpha(0)
+applyButton:EnableMouse(false)
+applyButton:SetAttribute("type", "macro")
+applyButton:SetAttribute("macrotext", "")
+applyButton:RegisterForClicks("AnyUp", "AnyDown")
+applyButton:HookScript("OnClick", function(_, _, down) if not down then Explain() end end)
+local appliers = { applyButton }  -- boutons qui appliquent « le poison suivant »
+
+local bar = CreateFrame("Frame", "RogueTipsPoisonBar", UIParent)
+bar:SetSize(80, 40)
+bar:SetClampedToScreen(true)
+bar:SetMovable(true)
+bar.editModeName = T("Poisons (RogueTips)", "Poisons (RogueTips)")
+local icons = {}
+
+local function NewIcon(slot)
+    local b = CreateFrame("Button", "RogueTipsPoison" .. slot, bar, "SecureActionButtonTemplate")
+    b:SetSize(36, 36)
+    b:RegisterForClicks(CLICKS)
+    b:SetAttribute("type1", "macro")
+    b:SetAttribute("macrotext1", "")
+    b.icon = b:CreateTexture(nil, "ARTWORK")
+    b.icon:SetAllPoints()
+    b.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+    b.border = b:CreateTexture(nil, "OVERLAY")
+    b.border:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
+    b.border:SetBlendMode("ADD")
+    b.border:SetPoint("CENTER")
+    b.border:SetSize(64, 64)
+    b.time = b:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
+    b.time:SetPoint("TOP", b, "BOTTOM", 0, -1)
+    b.charges = b:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
+    b.charges:SetPoint("BOTTOMRIGHT", -2, 2)
+    b.hand = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    b.hand:SetPoint("TOPLEFT", 2, -2)
+    b.hand:SetText(slot == 16 and T("D", "M") or T("G", "O"))
+    -- Clignotement de l'alerte.
+    b.flash = b:CreateTexture(nil, "OVERLAY")
+    b.flash:SetAllPoints()
+    b.flash:SetColorTexture(1, 0.1, 0.1, 0.45)
+    b.flash:Hide()
+    local ag = b.flash:CreateAnimationGroup()
+    ag:SetLooping("BOUNCE")
+    local a = ag:CreateAnimation("Alpha")
+    a:SetFromAlpha(0.1); a:SetToAlpha(1); a:SetDuration(0.5)
+    b.pulse = ag
+    b.slot = slot
+    b:HookScript("OnClick", function(_, button)
+        if button == "RightButton" and P.ToggleWindow then P.ToggleWindow() end
+    end)
+    b:SetScript("OnEnter", function(self) P.IconTooltip(self) end)
+    b:SetScript("OnLeave", GameTooltip_Hide)
+    -- Repli sans LibEditMode : Maj + glisser déplace les icônes.
+    b:RegisterForDrag("LeftButton")
+    b:SetScript("OnDragStart", function()
+        if not LEM and IsShiftKeyDown() and not InCombatLockdown() then bar:StartMoving() end
+    end)
+    b:SetScript("OnDragStop", function()
+        bar:StopMovingOrSizing()
+        local point, _, rel, x, y = bar:GetPoint()
+        cfg.point = { point, rel, x, y }
+    end)
+    return b
+end
+for _, slot in ipairs(SLOTS) do icons[slot] = NewIcon(slot) end
+
+function P.Layout()
+    if InCombatLockdown() then P.dirty = true return end
+    local a, b = icons[16], icons[17]
+    a:ClearAllPoints(); b:ClearAllPoints()
+    a:SetPoint("TOPLEFT", bar, "TOPLEFT", 2, -2)
+    if cfg.vertical then
+        b:SetPoint("TOP", a, "BOTTOM", 0, -18)
+        bar:SetSize(40, 40 + 54)
+    else
+        b:SetPoint("LEFT", a, "RIGHT", 6, 0)
+        bar:SetSize(40 + 42, 54)
+    end
+    bar:SetScale((cfg.scale or 100) / 100)
+    bar:ClearAllPoints()
+    local p = cfg.point or DEFAULTS.point
+    bar:SetPoint(p[1], UIParent, p[2] or p[1], p[3] or 0, p[4] or 0)
+    bar:SetShown(cfg.bar and Known())
+end
+
+function P.IconTooltip(b)
+    local w, slot = weapon[b.slot], b.slot
+    GameTooltip:SetOwner(b, "ANCHOR_RIGHT")
+    GameTooltip:SetText(slot == 16 and T("Main droite", "Main hand") or T("Main gauche", "Off hand"))
+    local link = GetInventoryItemLink("player", slot)
+    if link and not Secret(link) then GameTooltip:AddLine(link) end
+    if not w.equipped then
+        GameTooltip:AddLine(T("Pas d'arme", "No weapon"), 0.6, 0.6, 0.6)
+    elseif w.has then
+        GameTooltip:AddLine(((w.item and ItemName(w.item)) or T("Enchantement temporaire", "Temporary enchant"))
+            .. ("  |cffffffff%s|r"):format(Duration(P.Left(w))), 0.3, 1, 0.3)
+        if w.charges > 0 then GameTooltip:AddLine((T("%d charges", "%d charges")):format(w.charges), 1, 1, 1) end
+    else
+        GameTooltip:AddLine(T("Aucun poison", "No poison"), 1, 0.3, 0.3)
+    end
+    local f = P.Wanted(slot)
+    if f then
+        GameTooltip:AddLine((T("Set « %s » : %s (%d en stock)", "Set \"%s\": %s (%d in bags)")):format(
+            P.ActiveName(), f.label, P.FamilyStock(f)), 1, 0.82, 0)
+    end
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine(T("Clic gauche : appliquer le poison du set", "Left-click: apply the set's poison"), 0.8, 0.8, 0.8)
+    GameTooltip:AddLine(T("Clic droit : fenêtre Poisons", "Right-click: Poisons window"), 0.8, 0.8, 0.8)
+    if LEM then
+        GameTooltip:AddLine(T("Déplacer : Mode Édition", "Move: Edit Mode"), 0.6, 0.6, 0.6)
+    else
+        GameTooltip:AddLine(T("Maj + glisser : déplacer", "Shift + drag: move"), 0.6, 0.6, 0.6)
+    end
+    GameTooltip:Show()
+end
+
+local function Paint()
+    for _, slot in ipairs(SLOTS) do
+        local b, w = icons[slot], weapon[slot]
+        local tex = w.item and ItemIcon(w.item)
+        if not tex then
+            local f = P.Wanted(slot)
+            tex = f and ItemIcon(f.ranks[#f.ranks]) or GetInventoryItemTexture("player", slot) or ICON
+        end
+        b.icon:SetTexture(tex)
+        local low = w.equipped and P.Missing(slot)
+        b.icon:SetDesaturated(not w.has)
+        b.border:SetShown(w.equipped)
+        if low then b.border:SetVertexColor(1, 0.15, 0.15) else b.border:SetVertexColor(0.3, 1, 0.3) end
+        b.time:SetText(w.has and Duration(P.Left(w)) or "")
+        if low and w.has then b.time:SetTextColor(1, 0.3, 0.3) else b.time:SetTextColor(1, 1, 1) end
+        b.charges:SetText(w.has and w.charges > 0 and w.charges or "")
+        b:SetAlpha(w.equipped and 1 or 0.35)
+    end
+end
+
+-- Prépare les macros des boutons (hors combat seulement).
+function P.Update()
+    P.ReadWeapons()
+    Paint()
+    if InCombatLockdown() then P.dirty = true return end
+    P.dirty = false
+    apply.next, apply.reason = nil, nil
+    for _, slot in ipairs(SLOTS) do
+        local f = P.Needs(slot)
+        local text = Macro(slot, f)
+        if text and not apply.next then
+            for _, b in ipairs(appliers) do b:SetAttribute("macrotext", text) end
+            apply.next = slot
+        elseif f and not text and not apply.reason then
+            apply.reason = (T("Plus de %s dans les sacs.", "No %s left in your bags.")):format(f.label)
+        end
+        -- L'icône applique toujours le poison voulu, même si le seuil n'est pas atteint.
+        icons[slot]:SetAttribute("macrotext1", Macro(slot, P.Wanted(slot)) or "")
+    end
+    if not apply.next then
+        for _, b in ipairs(appliers) do b:SetAttribute("macrotext", "") end
+        if P.ActiveSet() and not apply.reason then
+            apply.reason = T("Les deux armes ont leur poison.", "Both weapons have their poison.")
+        end
+    end
+    if P.RefreshWindow then P.RefreshWindow() end
+end
+
+---------------------------------------------------------------------------
+-- 4. Alerte en instance
+---------------------------------------------------------------------------
+
+local ALERT_KIND = { arena = "alertArena", pvp = "alertPvp", raid = "alertRaid", party = "alertParty" }
+local lastSignature, restoreAt = nil, nil
+
+function P.PlayAlert()
+    if not cfg.soundOn then return end
+    local s = SOUNDS[cfg.sound] or SOUNDS[1]
+    local kit = s and SOUNDKIT and SOUNDKIT[s.kit]
+    if not kit then return end
+    -- Le volume passe par le canal « Dialogue », remis comme avant 4 s plus tard.
+    if not restoreAt then
+        restoreAt = { GetCVar("Sound_DialogVolume"), GetCVar("Sound_EnableDialog") }
+        C_Timer.After(4, function()
+            SetCVar("Sound_DialogVolume", restoreAt[1])
+            SetCVar("Sound_EnableDialog", restoreAt[2])
+            restoreAt = nil
+        end)
+    end
+    SetCVar("Sound_EnableDialog", 1)
+    SetCVar("Sound_DialogVolume", (cfg.volume or 80) / 100)
+    PlaySound(kit, "Dialog")
+end
+
+local function Flash(on)
+    for _, slot in ipairs(SLOTS) do
+        local b = icons[slot]
+        local show = on and P.Missing(slot)
+        b.flash:SetShown(show)
+        if show then b.pulse:Play() else b.pulse:Stop() end
+    end
+end
+
+-- force : en entrant dans l'instance ou à l'appel ; sinon seulement si l'état change.
+function P.CheckAlert(force)
+    if not Known() then return end
+    local inside, kind = IsInInstance()
+    if not inside or not cfg[ALERT_KIND[kind] or ""] then lastSignature = nil; Flash(false) return end
+    local names = {}
+    for _, slot in ipairs(SLOTS) do
+        if P.Missing(slot) then names[#names + 1] = slot == 16 and T("main droite", "main hand") or T("main gauche", "off hand") end
+    end
+    local signature = table.concat(names, ",")
+    if #names == 0 then lastSignature = nil; Flash(false) return end
+    if not force and signature == lastSignature then return end
+    lastSignature = signature
+    local text = (T("Poison à appliquer : %s", "Poison needed: %s")):format(table.concat(names, T(" et ", " and ")))
+    if RaidNotice_AddMessage and RaidWarningFrame then
+        RaidNotice_AddMessage(RaidWarningFrame, text, ChatTypeInfo and ChatTypeInfo.RAID_WARNING or { r = 1, g = 0.3, b = 0.3 })
+    else
+        UIErrorsFrame:AddMessage(text, 1, 0.3, 0.3)
+    end
+    Flash(true)
+    C_Timer.After(10, function() Flash(false) end)
+    P.PlayAlert()
+end
+
+---------------------------------------------------------------------------
+-- 5. Codes de partage des sets : « RTP1:nom:mh:oh », plusieurs séparés par « ; »
+---------------------------------------------------------------------------
+
+local function CleanName(s) return (strtrim((s or ""):gsub("[:;|\n]", " "))):sub(1, 40) end
+
+function P.Export(name)
+    local s = db.sets[name]
+    if not s then return "" end
+    return ("RTP1:%s:%s:%s"):format(name, s.mh or "-", s.oh or "-")
+end
+
+function P.Import(code)
+    local n = 0
+    for part in (code or ""):gmatch("[^;]+") do
+        local name, mh, oh = strtrim(part):match("^RTP1:([^:]+):([%w%-]+):([%w%-]+)$")
+        name = name and CleanName(name)
+        if name and name ~= "" then
+            db.sets[name] = { mh = famByKey[mh] and mh or nil, oh = famByKey[oh] and oh or nil }
+            n = n + 1
+            db.active[CharKey()] = db.active[CharKey()] or name
+        end
+    end
+    return n
+end
+
+function P.NewSet(name)
+    name = CleanName(name)
+    if name == "" then return end
+    db.sets[name] = db.sets[name] or {}
+    db.active[CharKey()] = name
+    P.Update()
+    return name
+end
+
+function P.DeleteSet(name)
+    db.sets[name] = nil
+    for k, v in pairs(db.active) do if v == name then db.active[k] = nil end end
+    P.Update()
+end
+
+function P.SetNames()
+    local list = {}
+    for name in pairs(db.sets) do list[#list + 1] = name end
+    table.sort(list)
+    return list
+end
+
+-- Choisit le poison d'une arme dans le set actif, sans rien appliquer.
+function P.CyclePoison(slot, step)
+    local s = P.ActiveSet()
+    if not s then return end
+    local key = SLOT_KEY[slot]
+    local idx = 0
+    for i, f in ipairs(FAMILIES) do if f.key == s[key] then idx = i end end
+    idx = (idx + step) % (#FAMILIES + 1)
+    s[key] = idx > 0 and FAMILIES[idx].key or nil
+    P.Update()
+end
+
+---------------------------------------------------------------------------
+-- 6. Achat automatique des composants
+---------------------------------------------------------------------------
+
+function P.AutoBuy()
+    if not cfg.autoBuy or not GetMerchantNumItems then return end
+    P.ScanBags()
+    local bought = {}
+    for i = 1, GetMerchantNumItems() do
+        local id = GetMerchantItemID and GetMerchantItemID(i)
+        local want = id and tonumber(db.buy[id])
+        if want and want > 0 then
+            local need = want - (stock[id] or 0)
+            local maxStack = (GetMerchantItemMaxStack and GetMerchantItemMaxStack(i)) or 1
+            local total = 0
+            while need > 0 do
+                local q = math.min(need, math.max(1, maxStack))
+                BuyMerchantItem(i, q)
+                need, total = need - q, total + q
+            end
+            if total > 0 then bought[#bought + 1] = ("%d × %s"):format(total, ItemName(id) or ("#" .. id)) end
+        end
+    end
+    if #bought > 0 then Print(T("Acheté : ", "Bought: ") .. table.concat(bought, ", ")) end
+end
+
+---------------------------------------------------------------------------
+-- 7. Fenêtre Poisons
+---------------------------------------------------------------------------
+
+local win
+local function Button(parent, text, w, onClick)
+    local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+    b:SetSize(w, 22)
+    b:SetText(text)
+    if onClick then b:SetScript("OnClick", onClick) end
+    return b
+end
+
+local function Box(self) return (self.GetEditBox and self:GetEditBox()) or self.editBox or self.EditBox end
+
+StaticPopupDialogs["ROGUETIPS_POISON_NEWSET"] = {
+    text = T("Nom du nouveau set de poisons :", "Name of the new poison set:"),
+    button1 = OKAY, button2 = CANCEL, hasEditBox = true, maxLetters = 40,
+    OnAccept = function(self) P.NewSet(Box(self):GetText()) end,
+    EditBoxOnEnterPressed = function(self) P.NewSet(self:GetText()); self:GetParent():Hide() end,
+    timeout = 0, whileDead = true, hideOnEscape = true,
+}
+StaticPopupDialogs["ROGUETIPS_POISON_DELETE"] = {
+    text = T("Supprimer le set « %s » ?", "Delete the set \"%s\"?"),
+    button1 = YES, button2 = NO,
+    OnAccept = function(_, name) P.DeleteSet(name) end,
+    timeout = 0, whileDead = true, hideOnEscape = true,
+}
+StaticPopupDialogs["ROGUETIPS_POISON_EXPORT"] = {
+    text = T("Code du set (Ctrl+C pour copier) :", "Set code (Ctrl+C to copy):"),
+    button1 = CLOSE, hasEditBox = true, editBoxWidth = 260,
+    OnShow = function(self, code)
+        local eb = Box(self)
+        eb:SetText(code or ""); eb:HighlightText(); eb:SetFocus()
+    end,
+    EditBoxOnEscapePressed = function(self) self:GetParent():Hide() end,
+    timeout = 0, whileDead = true, hideOnEscape = true,
+}
+StaticPopupDialogs["ROGUETIPS_POISON_IMPORT"] = {
+    text = T("Collez un code de set (RTP1:…) :", "Paste a set code (RTP1:…):"),
+    button1 = OKAY, button2 = CANCEL, hasEditBox = true, editBoxWidth = 260, maxLetters = 1000,
+    OnAccept = function(self)
+        local n = P.Import(Box(self):GetText())
+        Print(n > 0 and (T("%d set(s) importé(s).", "%d set(s) imported.")):format(n)
+            or T("Code non reconnu.", "Code not recognized."))
+        P.Update()
+    end,
+    timeout = 0, whileDead = true, hideOnEscape = true,
+}
+
+local function BuildWindow()
+    local ok, f = pcall(CreateFrame, "Frame", "RogueTipsPoisons", UIParent, "PortraitFrameTemplate")
+    if not ok or not f then f = CreateFrame("Frame", "RogueTipsPoisons", UIParent, "BasicFrameTemplateWithInset") end
+    win = f
+    f:SetSize(440, 520)
+    f:SetPoint("CENTER", 200, 0)
+    f:SetFrameStrata("HIGH")
+    f:SetToplevel(true)
+    f:SetClampedToScreen(true)
+    f:SetMovable(true)
+    f:EnableMouse(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", f.StartMoving)
+    f:SetScript("OnDragStop", f.StopMovingOrSizing)
+    tinsert(UISpecialFrames, "RogueTipsPoisons")
+    local portrait = f.PortraitContainer and f.PortraitContainer.portrait or f.portrait
+    if portrait then portrait:SetTexture(ICON) end
+    local title = f.TitleContainer and f.TitleContainer.TitleText or f.TitleText
+    if not title then
+        title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        title:SetPoint("TOP", 0, -6)
+    end
+    title:SetText("Poisons")
+
+    -- Sets
+    local setTitle = f:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    setTitle:SetPoint("TOPLEFT", 70, -36)
+    setTitle:SetText(T("Set", "Set"))
+    local prev = Button(f, "<", 24, function() P.CycleSet(-1) end)
+    prev:SetPoint("LEFT", setTitle, "RIGHT", 10, 0)
+    f.setName = f:CreateFontString(nil, "ARTWORK", "GameFontHighlightLarge")
+    f.setName:SetPoint("LEFT", prev, "RIGHT", 8, 0)
+    f.setName:SetWidth(200)
+    local nextB = Button(f, ">", 24, function() P.CycleSet(1) end)
+    nextB:SetPoint("LEFT", f.setName, "RIGHT", 8, 0)
+
+    local bNew = Button(f, T("Nouveau", "New"), 90, function() StaticPopup_Show("ROGUETIPS_POISON_NEWSET") end)
+    bNew:SetPoint("TOPLEFT", 20, -66)
+    local bDel = Button(f, T("Supprimer", "Delete"), 90, function()
+        local n = P.ActiveName()
+        if n then StaticPopup_Show("ROGUETIPS_POISON_DELETE", n, nil, n) end
+    end)
+    bDel:SetPoint("LEFT", bNew, "RIGHT", 6, 0)
+    local bShare = Button(f, T("Partager", "Share"), 90, function()
+        local n = P.ActiveName()
+        if n then StaticPopup_Show("ROGUETIPS_POISON_EXPORT", nil, nil, P.Export(n)) end
+    end)
+    bShare:SetPoint("LEFT", bDel, "RIGHT", 6, 0)
+    local bImport = Button(f, T("Importer", "Import"), 90, function() StaticPopup_Show("ROGUETIPS_POISON_IMPORT") end)
+    bImport:SetPoint("LEFT", bShare, "RIGHT", 6, 0)
+
+    -- Armes
+    f.rows = {}
+    local anchor = bNew
+    for i, slot in ipairs(SLOTS) do
+        local row = CreateFrame("Frame", nil, f, "BackdropTemplate")
+        row:SetSize(400, 64)
+        row:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, i == 1 and -14 or -6)
+        if row.SetBackdrop then
+            row:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+                edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", tile = true, tileSize = 16, edgeSize = 12,
+                insets = { left = 3, right = 3, top = 3, bottom = 3 } })
+            row:SetBackdropColor(0.05, 0.05, 0.05, 0.7)
+            row:SetBackdropBorderColor(0.6, 0.55, 0.45, 0.9)
+        end
+        row.weapon = row:CreateTexture(nil, "ARTWORK")
+        row.weapon:SetSize(40, 40)
+        row.weapon:SetPoint("LEFT", 10, 0)
+        row.hand = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        row.hand:SetPoint("TOPLEFT", row.weapon, "TOPRIGHT", 8, 0)
+        row.hand:SetText(slot == 16 and T("Main droite", "Main hand") or T("Main gauche", "Off hand"))
+        row.state = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+        row.state:SetPoint("TOPLEFT", row.hand, "BOTTOMLEFT", 0, -4)
+        row.state:SetWidth(170)
+        row.state:SetJustifyH("LEFT")
+        local l = Button(row, "<", 22, function() P.CyclePoison(slot, -1) end)
+        l:SetPoint("RIGHT", row, "RIGHT", -170, 0)
+        row.wanted = row:CreateTexture(nil, "ARTWORK")
+        row.wanted:SetSize(28, 28)
+        row.wanted:SetPoint("LEFT", l, "RIGHT", 6, 0)
+        row.wantedText = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+        row.wantedText:SetPoint("LEFT", row.wanted, "RIGHT", 4, 0)
+        row.wantedText:SetWidth(100)
+        row.wantedText:SetJustifyH("LEFT")
+        local r = Button(row, ">", 22, function() P.CyclePoison(slot, 1) end)
+        r:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+        f.rows[slot] = row
+        anchor = row
+    end
+
+    -- Bouton qui enchaîne les deux armes (sécurisé : clique RogueTipsPoisonApply).
+    local go = CreateFrame("Button", "RogueTipsPoisonApplyWindow", f, "UIPanelButtonTemplate,SecureActionButtonTemplate")
+    go:SetSize(260, 28)
+    go:SetPoint("TOP", anchor, "BOTTOM", 0, -12)
+    go:RegisterForClicks(CLICKS)
+    go:SetAttribute("type", "macro")
+    go:SetAttribute("macrotext", "")
+    go:HookScript("OnClick", Explain)
+    appliers[#appliers + 1] = go
+    f.go = go
+
+    -- Poisons disponibles
+    local avail = f:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    avail:SetPoint("TOPLEFT", f.rows[17], "BOTTOMLEFT", 0, -54)
+    avail:SetText(T("Poisons dans les sacs", "Poisons in your bags"))
+    f.stock = {}
+    for i, fam in ipairs(FAMILIES) do
+        local line = f:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+        line:SetPoint("TOPLEFT", avail, "BOTTOMLEFT", 22, -6 - (i - 1) * 18)
+        line:SetWidth(380)
+        line:SetJustifyH("LEFT")
+        local ic = f:CreateTexture(nil, "ARTWORK")
+        ic:SetSize(16, 16)
+        ic:SetPoint("RIGHT", line, "LEFT", -4, 0)
+        line.icon, line.fam = ic, fam
+        f.stock[i] = line
+    end
+
+    -- Composants et fabrication
+    local reag = f:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    reag:SetPoint("TOPLEFT", f.stock[#f.stock] or avail, "BOTTOMLEFT", -22, -14)
+    reag:SetText(T("Composants", "Reagents"))
+    f.reagents = f:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    f.reagents:SetPoint("TOPLEFT", reag, "BOTTOMLEFT", 0, -6)
+    f.reagents:SetWidth(400)
+    f.reagents:SetJustifyH("LEFT")
+    f.reagents:SetSpacing(2)
+
+    local craft = CreateFrame("Button", "RogueTipsPoisonCraft", f, "UIPanelButtonTemplate,SecureActionButtonTemplate")
+    craft:SetSize(130, 22)
+    craft:SetPoint("BOTTOMLEFT", 16, 14)
+    craft:SetText(T("Fabriquer", "Craft"))
+    craft:RegisterForClicks(CLICKS)
+    craft:SetAttribute("type", "spell")
+    craft:SetAttribute("spell", POISONS_SPELL)
+    local settings = Button(f, T("Réglages", "Settings"), 130, function()
+        if P.panel and ns.Options then ns.Options.Open(P.panel) end
+    end)
+    settings:SetPoint("BOTTOMRIGHT", -16, 14)
+end
+
+function P.CycleSet(step)
+    local names = P.SetNames()
+    if #names == 0 then return end
+    local cur, idx = P.ActiveName(), 0
+    for i, n in ipairs(names) do if n == cur then idx = i end end
+    idx = (idx - 1 + step) % #names + 1
+    db.active[CharKey()] = names[idx]
+    P.Update()
+end
+
+function P.RefreshWindow()
+    if not win or not win:IsShown() then return end
+    P.ScanBags()
+    local name = P.ActiveName()
+    win.setName:SetText(name or T("|cff888888aucun : « Nouveau »|r", "|cff888888none: \"New\"|r"))
+    for _, slot in ipairs(SLOTS) do
+        local row, w = win.rows[slot], weapon[slot]
+        row.weapon:SetTexture(GetInventoryItemTexture("player", slot) or "Interface\\PaperDoll\\UI-PaperDoll-Slot-MainHand")
+        row.weapon:SetDesaturated(not w.equipped)
+        if not w.equipped then
+            row.state:SetText(T("|cff888888Pas d'arme|r", "|cff888888No weapon|r"))
+        elseif w.has then
+            local c = P.IsLow(w) and "|cffff5555" or "|cff55ff55"
+            row.state:SetText(("%s%s|r\n%s%s"):format(c, (w.item and ItemName(w.item)) or T("Enchantement temporaire", "Temporary enchant"),
+                Duration(P.Left(w)), w.charges > 0 and (" · %d charges"):format(w.charges) or ""))
+        else
+            row.state:SetText(T("|cffff5555Aucun poison|r", "|cffff5555No poison|r"))
+        end
+        local f = P.Wanted(slot)
+        row.wanted:SetTexture(f and ItemIcon(f.ranks[#f.ranks]) or "Interface\\PaperDoll\\UI-Backpack-EmptySlot")
+        row.wanted:SetDesaturated(f and P.FamilyStock(f) == 0 or false)
+        row.wantedText:SetText(f and ("%s\n|cffaaaaaa%d %s|r"):format(f.label, P.FamilyStock(f), T("en stock", "in bags"))
+            or (name and T("|cff888888(rien)|r", "|cff888888(none)|r") or ""))
+    end
+    if InCombatLockdown() then
+        win.go:SetText(T("En combat", "In combat"))
+    elseif apply.next then
+        win.go:SetText((T("Appliquer : %s", "Apply: %s")):format(apply.next == 16 and T("main droite", "main hand") or T("main gauche", "off hand")))
+    else
+        win.go:SetText(T("Rien à appliquer", "Nothing to apply"))
+    end
+    for _, line in ipairs(win.stock) do
+        local fam, parts = line.fam, {}
+        for i = #fam.ranks, 1, -1 do
+            local c = stock[fam.ranks[i]] or 0
+            if c > 0 then parts[#parts + 1] = ("%s ×%d"):format(ROMAN[i] or i, c) end
+        end
+        local total = P.FamilyStock(fam)
+        local color = total == 0 and "|cff888888" or (total < cfg.lowStock and "|cffff9933" or "|cffffffff")
+        line:SetText(("%s%s|r  %s"):format(color, fam.label,
+            #parts > 0 and table.concat(parts, ", ") or T("|cff888888aucun|r", "|cff888888none|r")))
+        line.icon:SetTexture(ItemIcon(fam.ranks[#fam.ranks]) or ICON)
+        line.icon:SetDesaturated(total == 0)
+    end
+    local parts = {}
+    for _, r in ipairs(REAGENTS) do
+        local c, want = stock[r.id] or 0, tonumber(db.buy[r.id]) or 0
+        if c > 0 or want > 0 then
+            parts[#parts + 1] = ("%s %d%s"):format(ItemName(r.id) or T(r.fr, r.en), c, want > 0 and ("/" .. want) or "")
+        end
+    end
+    win.reagents:SetText(#parts > 0 and table.concat(parts, "  ·  ")
+        or T("|cff888888Aucun composant dans les sacs.|r", "|cff888888No reagent in your bags.|r"))
+end
+
+function P.ToggleWindow()
+    if not win then BuildWindow() end
+    if win:IsShown() then win:Hide() else win:Show(); P.Update() end
+end
+
+---------------------------------------------------------------------------
+-- 8. Page « Poisons » de la fenêtre de réglages
+---------------------------------------------------------------------------
+
+local panel = CreateFrame("Frame")
+panel.name = "Poisons"
+P.panel = panel
+local refreshers = {}
+local function Refresh() for _, r in ipairs(refreshers) do r() end end
+
+local title = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+title:SetPoint("TOPLEFT", 16, -16)
+title:SetText("Poisons")
+local sub = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
+sub:SetWidth(680)
+sub:SetJustifyH("LEFT")
+sub:SetText(T("Icônes d'état des armes, application en un clic, alertes en instance, sets et achat des composants. Macro « Poisons » : applique le poison suivant.",
+    "Weapon status icons, one-click application, instance alerts, sets and reagent buying. \"Poisons\" macro: applies the next poison."))
+
+local function Changed() P.Layout(); P.Update() end
+
+local function Check(anchor, x, y, label, key, after)
+    local cb = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
+    cb:SetSize(26, 26)
+    cb:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", x, y)
+    local text = cb:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    text:SetPoint("LEFT", cb, "RIGHT", 4, 1)
+    text:SetText(label)
+    text:SetWidth(290); text:SetJustifyH("LEFT"); text:SetWordWrap(false)
+    cb:SetScript("OnClick", function(self) cfg[key] = self:GetChecked() and true or false; (after or Changed)() end)
+    refreshers[#refreshers + 1] = function() cb:SetChecked(cfg[key]) end
+    return cb
+end
+
+local sliders = 0
+local function Slider(anchor, x, y, min, max, step, label, key)
+    sliders = sliders + 1
+    local name = "RogueTipsPoisonSlider" .. sliders
+    local s = CreateFrame("Slider", name, panel, "OptionsSliderTemplate")
+    s:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", x, y)
+    s:SetWidth(240)
+    s:SetMinMaxValues(min, max)
+    s:SetValueStep(step)
+    if s.SetObeyStepOnDrag then s:SetObeyStepOnDrag(true) end
+    _G[name .. "Low"]:SetText(min)
+    _G[name .. "High"]:SetText(max)
+    local function Label(v) _G[name .. "Text"]:SetText(label(v)) end
+    s:SetScript("OnValueChanged", function(_, v)
+        v = math.floor(v / step + 0.5) * step
+        Label(v)
+        if v == cfg[key] then return end
+        cfg[key] = v
+        Changed()
+    end)
+    refreshers[#refreshers + 1] = function() s:SetValue(cfg[key]); Label(cfg[key]) end
+    return s
+end
+
+local function Header(anchor, x, y, text)
+    local h = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    h:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", x, y)
+    h:SetText(text)
+    return h
+end
+
+-- Colonne de gauche : icônes, seuils, rang.
+local hBar = Header(sub, 0, -18, T("Icônes", "Icons"))
+local cbBar = Check(hBar, -4, -4, T("Afficher les icônes des armes", "Show the weapon icons"), "bar")
+local cbVert = Check(cbBar, 0, -2, T("En colonne (sinon en ligne)", "In a column (else in a row)"), "vertical")
+local sScale = Slider(cbVert, 8, -22, 50, 200, 5, function(v) return (T("Taille : %d %%", "Size: %d%%")):format(v) end, "scale")
+
+local hRe = Header(sScale, -4, -30, T("Réappliquer quand il reste…", "Reapply when there is…"))
+local cbTime = Check(hRe, -4, -4, T("moins de X minutes", "less than X minutes"), "useTime")
+local sTime = Slider(cbTime, 8, -20, 1, 30, 1, function(v) return (T("%d min", "%d min")):format(v) end, "minTime")
+local cbCharges = Check(sTime, -8, -22, T("moins de X charges", "fewer than X charges"), "useCharges")
+local sCharges = Slider(cbCharges, 8, -20, 1, 60, 1, function(v) return (T("%d charges", "%d charges")):format(v) end, "minCharges")
+
+local hRank = Header(sCharges, -4, -30, T("Poison utilisé dans les sacs", "Poison used from your bags"))
+local RANKS = {
+    { "strong", T("Le rang le plus fort", "The strongest rank") },
+    { "weak", T("Le rang le plus faible", "The weakest rank") },
+    { "stock", T("Le plus en stock", "The one with the most in bags") },
+}
+local radios, prevRadio = {}, hRank
+for i, r in ipairs(RANKS) do
+    local rb = CreateFrame("CheckButton", nil, panel, "UIRadioButtonTemplate")
+    rb:SetPoint("TOPLEFT", prevRadio, "BOTTOMLEFT", i == 1 and 2 or 0, i == 1 and -8 or -4)
+    local text = rb:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    text:SetPoint("LEFT", rb, "RIGHT", 4, 0)
+    text:SetText(r[2])
+    rb:SetScript("OnClick", function() cfg.rank = r[1]; Refresh(); P.Update() end)
+    rb.value = r[1]
+    radios[i], prevRadio = rb, rb
+end
+refreshers[#refreshers + 1] = function() for _, rb in ipairs(radios) do rb:SetChecked(rb.value == cfg.rank) end end
+local sLow = Slider(prevRadio, 6, -24, 0, 20, 1, function(v) return (T("Stock bas sous : %d", "Low stock under: %d")):format(v) end, "lowStock")
+
+-- Colonne de droite : alertes, son, achat.
+local hAlert = Header(sub, 370, -18, T("Alerte quand une arme manque de poison", "Alert when a weapon lacks poison"))
+local cbArena = Check(hAlert, -4, -4, T("Arène", "Arena"), "alertArena")
+local cbPvp = Check(cbArena, 0, -2, T("Champ de bataille", "Battleground"), "alertPvp")
+local cbRaid = Check(cbPvp, 0, -2, T("Raid", "Raid"), "alertRaid")
+local cbParty = Check(cbRaid, 0, -2, T("Donjon", "Dungeon"), "alertParty")
+local cbSound = Check(cbParty, 0, -8, T("Avec un son", "With a sound"), "soundOn")
+
+local soundPrev = Button(panel, "<", 24, function()
+    cfg.sound = (cfg.sound - 2) % #SOUNDS + 1; Refresh(); P.PlayAlert()
+end)
+soundPrev:SetPoint("TOPLEFT", cbSound, "BOTTOMLEFT", 28, -4)
+local soundName = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+soundName:SetPoint("LEFT", soundPrev, "RIGHT", 8, 0)
+soundName:SetWidth(150)
+local soundNext = Button(panel, ">", 24, function()
+    cfg.sound = cfg.sound % #SOUNDS + 1; Refresh(); P.PlayAlert()
+end)
+soundNext:SetPoint("LEFT", soundName, "RIGHT", 8, 0)
+refreshers[#refreshers + 1] = function()
+    local s = SOUNDS[cfg.sound] or SOUNDS[1]
+    soundName:SetText(s and T(s.fr, s.en) or "?")
+end
+local sVol = Slider(soundPrev, 0, -24, 0, 100, 5, function(v) return (T("Volume : %d %%", "Volume: %d%%")):format(v) end, "volume")
+local test = Button(panel, T("Tester l'alerte", "Test the alert"), 130, function()
+    Flash(true)
+    C_Timer.After(5, function() Flash(false) end)
+    P.PlayAlert()
+end)
+test:SetPoint("TOPLEFT", sVol, "BOTTOMLEFT", -4, -22)
+
+local hBuy = Header(test, -24, -22, T("Composants", "Reagents"))
+local cbBuy = Check(hBuy, -4, -4, T("Acheter chez le marchand jusqu'à :", "Buy at the vendor up to:"), "autoBuy")
+local prevBox = cbBuy
+for i, r in ipairs(REAGENTS) do
+    local box = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
+    box:SetSize(40, 18)
+    box:SetAutoFocus(false)
+    box:SetNumeric(true)
+    box:SetMaxLetters(3)
+    local col, rowN = (i - 1) % 2, math.floor((i - 1) / 2)
+    box:SetPoint("TOPLEFT", cbBuy, "BOTTOMLEFT", 14 + col * 170, -6 - rowN * 22)
+    local label = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    label:SetPoint("LEFT", box, "RIGHT", 6, 0)
+    label:SetWidth(120)
+    label:SetJustifyH("LEFT")
+    label:SetWordWrap(false)
+    local function Save(self)
+        local v = tonumber(self:GetText()) or 0
+        db.buy[r.id] = v > 0 and v or nil
+        self:ClearFocus()
+    end
+    box:SetScript("OnEnterPressed", Save)
+    box:SetScript("OnEditFocusLost", Save)
+    refreshers[#refreshers + 1] = function()
+        box:SetText(tostring(db.buy[r.id] or 0))
+        label:SetText(ItemName(r.id) or T(r.fr, r.en))
+    end
+    prevBox = box
+end
+
+local openWin = Button(panel, T("Ouvrir la fenêtre Poisons", "Open the Poisons window"), 220, function() P.ToggleWindow() end)
+openWin:SetPoint("BOTTOMLEFT", 16, 16)
+local known = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+known:SetPoint("LEFT", openWin, "RIGHT", 12, 0)
+refreshers[#refreshers + 1] = function()
+    known:SetText(Known() and "" or T("Les poisons s'apprennent au niveau 20 : le module s'affichera alors.",
+        "Poisons are learned at level 20: the module will show up then."))
+end
+panel:SetScript("OnShow", function() P.ScanBags(); Refresh() end)
+
+---------------------------------------------------------------------------
+-- 9. Mode Édition, commande, événements
+---------------------------------------------------------------------------
+
+local function RegisterEditMode()
+    if not LEM or P.inEditMode then return end
+    P.inEditMode = true
+    local d = DEFAULTS.point
+    LEM:AddFrame(bar, function(_, _, point, x, y)
+        cfg.point = { point, point, x, y }
+    end, { point = d[1], x = d[3], y = d[4] }, bar.editModeName)
+    local sel = LEM.frameSelections and LEM.frameSelections[bar]
+    if sel then sel:SetFrameLevel(bar:GetFrameLevel() + 20) end
+    LEM:AddFrameSettings(bar, {
+        { kind = LEM.SettingType.Checkbox, name = T("En colonne", "In a column"), default = false,
+          get = function() return cfg.vertical end,
+          set = function(_, v) cfg.vertical = v and true or false; P.Layout(); Refresh() end },
+        { kind = LEM.SettingType.Slider, name = T("Taille", "Size"), default = 100,
+          minValue = 50, maxValue = 200, valueStep = 5,
+          get = function() return cfg.scale end,
+          set = function(_, v) cfg.scale = v; P.Layout(); Refresh() end },
+    })
+end
+
+function P.Debug()
+    P.ScanBags()
+    Print(T("Objets « poison » dans les sacs :", "\"Poison\" items in your bags:"))
+    for id, c in pairs(stock) do
+        local name = ItemName(id) or ""
+        if name:lower():find("poison") then
+            Print(("  %s (#%d) ×%d %s"):format(name, id, c, byItem[id] and "|cff55ff55ok|r" or T("|cffff5555inconnu|r", "|cffff5555unknown|r")))
+        end
+    end
+    P.ReadWeapons()
+    for _, slot in ipairs(SLOTS) do
+        local w = weapon[slot]
+        Print(("  %d : %s, %s, %d charges, %s"):format(slot, tostring(w.has), Duration(P.Left(w)), w.charges,
+            w.item and ItemName(w.item) or "-"))
+    end
+end
+
+local ev = CreateFrame("Frame")
+local didLoad = false
+for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "UNIT_INVENTORY_CHANGED", "BAG_UPDATE_DELAYED",
+    "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED", "READY_CHECK", "MERCHANT_SHOW",
+    "PLAYER_EQUIPMENT_CHANGED", "SPELLS_CHANGED", "PLAYER_LEVEL_UP" }) do
+    ev:RegisterEvent(e)
+end
+ev:SetScript("OnEvent", function(_, event, arg)
+    if event == "ADDON_LOADED" then
+        if didLoad then return end
+        didLoad = true
+        RogueTipsDB = RogueTipsDB or {}
+        local saved = RogueTipsDB.poisons or {}
+        RogueTipsDB.poisons = saved
+        saved.cfg = saved.cfg or {}
+        for k, v in pairs(DEFAULTS) do if saved.cfg[k] == nil then saved.cfg[k] = v end end
+        for _, k in ipairs({ "sets", "active", "enchants", "buy" }) do saved[k] = saved[k] or {} end
+        cfg, db = saved.cfg, saved
+        for _, f in ipairs(FAMILIES) do
+            for _, id in ipairs(f.ranks) do
+                if C_Item and C_Item.RequestLoadItemDataByID then C_Item.RequestLoadItemDataByID(id) end
+            end
+        end
+        for _, r in ipairs(REAGENTS) do
+            if C_Item and C_Item.RequestLoadItemDataByID then C_Item.RequestLoadItemDataByID(r.id) end
+        end
+        ns.Options.AddPage(panel, "Poisons", ICON, 5)
+        RegisterEditMode()
+        P.Layout()
+        return
+    end
+    if event == "UNIT_INVENTORY_CHANGED" and arg ~= "player" then return end
+    if event == "MERCHANT_SHOW" then P.AutoBuy() return end
+    if event == "PLAYER_REGEN_DISABLED" then
+        if P.RefreshWindow then P.RefreshWindow() end
+        return
+    end
+    if event == "PLAYER_REGEN_ENABLED" and P.dirty then P.Layout() end
+    if event == "SPELLS_CHANGED" or event == "PLAYER_LEVEL_UP" then P.Layout() end
+    P.ScanBags()
+    P.Update()
+    if event == "PLAYER_ENTERING_WORLD" then
+        C_Timer.After(4, function() P.Update(); P.CheckAlert(true) end)
+    elseif event == "READY_CHECK" then
+        P.CheckAlert(true)
+    else
+        P.CheckAlert(false)
+    end
+end)
+
+-- Temps restant : les icônes et les seuils suivent, sans attendre un événement.
+C_Timer.NewTicker(5, function()
+    if not Known() then return end
+    P.Update()
+    P.CheckAlert(false)
+end)
+
+ns.onLoad[#ns.onLoad + 1] = function() ev:GetScript("OnEvent")(ev, "ADDON_LOADED", ADDON) end
+end
