@@ -1,13 +1,15 @@
 ## Interface: 16001
 ## Title: RogueTips
-## Notes: Rogue helpers: stealth opener macros, right-click Pick Lock on bag lockboxes, Pick Pocket history, damage numbers styled by school.
-## Notes-frFR: Aides voleur : macros d'ouverture en camouflage, Crochetage au clic droit sur les coffres du sac, historique de Vol à la tire, chiffres de dégâts selon leur nature.
+## Notes: Rogue helpers: stealth opener macros, right-click Pick Lock, Pick Pocket history, lockpicking map colored by your skill, damage numbers styled by school.
+## Notes-frFR: Aides voleur : macros d'ouverture en camouflage, Crochetage au clic droit, historique de Vol à la tire, carte du crochetage selon votre compétence, chiffres de dégâts selon leur nature.
 ## IconTexture: Interface\AddOns\RogueTips\Media\logo-small
 ## Author: Kirbye
 ## Version: @project-version@
 ## SavedVariables: RogueTipsDB
 ## SavedVariablesPerCharacter: StealHistoryDB
 ## OptionalDeps: OpenMap
+## X-License: MIT
+## X-Website: https://github.com/GabrielBlondeau-Kirby/RogueTips
 
 RogueTips.lua
 Locales.lua

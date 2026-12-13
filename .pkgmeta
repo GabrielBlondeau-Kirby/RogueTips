@@ -1,0 +1,13 @@
+# Emballage CurseForge (BigWigs packager) : le zip contient le dossier RogueTips
+# sans les sources des images ni la documentation de travail.
+package-as: RogueTips
+
+manual-changelog:
+  filename: CHANGELOG.md
+  markup-type: markdown
+
+ignore:
+  - docs
+  - Media/src
+  - README.md
+  - CHANGELOG.md
