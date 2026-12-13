@@ -66,7 +66,7 @@ Floating combat numbers styled by **damage type**, so you can tell a crit, a poi
 | `/rtdmg` | Turn the damage numbers on or off |
 | `/rtdmg options` | Open the damage numbers settings |
 
-The RogueTips minimap icon opens the settings (left-click) or the Thief's Journal (right-click), and can be dragged around the minimap.
+The RogueTips minimap icon opens the settings (left-click), the Pick Pocket window (Shift + left-click) or the Thief's Journal (right-click), and can be dragged around the minimap.
 
 ## Feedback
 

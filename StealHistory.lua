@@ -829,6 +829,7 @@ local function Toggle()
     autoOpened = false
     frame:SetShown(not frame:IsShown())
 end
+ns.steal.Toggle = Toggle  -- (Shift + clic gauche sur l'icône de la minimap)
 
 ---------------------------------------------------------------------------
 -- 4. Panneau d'options (page de la fenêtre de réglages, Options.lua), dans un cadre qui défile
