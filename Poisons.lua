@@ -319,7 +319,8 @@ local function NewIcon(slot)
     b.pulse = ag
     b.slot = slot
     b:HookScript("OnClick", function(_, button)
-        if button == "RightButton" and P.ToggleWindow then P.ToggleWindow() end
+        -- (clic droit seul : le rack, géré en code sécurisé plus bas)
+        if button == "RightButton" and IsShiftKeyDown() and P.ToggleWindow then P.ToggleWindow() end
     end)
     b:SetScript("OnEnter", function(self) self.hover = true; P.Paint(); P.IconTooltip(self) end)
     b:SetScript("OnLeave", function(self) self.hover = false; P.Paint(); GameTooltip:Hide() end)
@@ -348,6 +349,101 @@ local slotAppliers = { [16] = {}, [17] = {} }
 for _, slot in ipairs(SLOTS) do
     icons[slot] = NewIcon(slot)
     slotAppliers[slot][1] = icons[slot]
+end
+
+---------------------------------------------------------------------------
+-- Rack : clic droit sur une icône, les poisons des sacs s'ouvrent à côté ;
+-- un clic applique celui-là sur cette arme. Ouverture et fermeture en code
+-- sécurisé : marche aussi en combat (le contenu, lui, se prépare hors combat).
+---------------------------------------------------------------------------
+
+local RACK_SIZE, RACK_PER_ROW = 32, 3
+local secure = CreateFrame("Frame", nil, UIParent, "SecureHandlerBaseTemplate")
+local racks = {}
+
+local function NewRack(slot)
+    local icon = icons[slot]
+    local rack = CreateFrame("Frame", nil, bar, "BackdropTemplate")
+    rack:SetFrameStrata("DIALOG")
+    rack:Hide()
+    if rack.SetBackdrop then
+        rack:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", tile = true, tileSize = 16, edgeSize = 12,
+            insets = { left = 3, right = 3, top = 3, bottom = 3 } })
+        rack:SetBackdropColor(0.05, 0.05, 0.05, 0.85)
+        rack:SetBackdropBorderColor(0.6, 0.55, 0.45, 0.9)
+    end
+    rack.buttons = {}
+    for i, fam in ipairs(FAMILIES) do
+        local b = CreateFrame("Button", nil, rack, "SecureActionButtonTemplate")
+        b:SetSize(RACK_SIZE, RACK_SIZE)
+        b:RegisterForClicks(CLICKS)
+        b:SetAttribute("type", "macro")
+        b:SetAttribute("macrotext", "")
+        b.icon = b:CreateTexture(nil, "ARTWORK")
+        b.icon:SetAllPoints()
+        b.icon:SetTexture(ItemIcon(fam.ranks[#fam.ranks]) or ICON)
+        b.count = b:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
+        b.count:SetPoint("BOTTOMRIGHT", -1, 1)
+        b:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+        b.fam = fam
+        b:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:SetText(self.item and ItemName(self.item) or fam.label)
+            GameTooltip:AddLine((T("Appliquer sur la %s", "Apply to the %s")):format(
+                slot == 16 and T("main droite", "main hand") or T("main gauche", "off hand")), 1, 1, 1)
+            GameTooltip:AddLine((T("%d dans les sacs", "%d in your bags")):format(P.FamilyStock(fam)), 0.7, 0.7, 0.7)
+            GameTooltip:Show()
+        end)
+        b:SetScript("OnLeave", GameTooltip_Hide)
+        -- Après le clic, le rack se referme.
+        secure:WrapScript(b, "OnClick", [[ return nil, "close" ]], [[ self:GetParent():Hide() ]])
+        rack.buttons[i] = b
+    end
+    icon:SetFrameRef("rack", rack)
+    -- Clic droit seul : ouvre ou ferme le rack (et n'applique rien).
+    secure:WrapScript(icon, "OnClick", [[
+        if button == "RightButton" and not IsShiftKeyDown() then
+            local rack = self:GetFrameRef("rack")
+            if rack:IsShown() then rack:Hide() else rack:Show() end
+            return false
+        end
+    ]])
+    return rack
+end
+for _, slot in ipairs(SLOTS) do racks[slot] = NewRack(slot) end
+
+-- Contenu et place des racks (hors combat) : les poisons en stock, 3 par ligne,
+-- au-dessus de l'icône (à côté si les icônes sont en colonne).
+local function FillRacks()
+    for _, slot in ipairs(SLOTS) do
+        local rack, shown = racks[slot], {}
+        for _, b in ipairs(rack.buttons) do
+            local id = P.Pick(b.fam)
+            b.item = id
+            b:SetAttribute("macrotext", id and ("/use item:%d\n/use %d"):format(id, slot) or "")
+            b.count:SetText(id and P.FamilyStock(b.fam) or "")
+            b:SetShown(id ~= nil)
+            if id then shown[#shown + 1] = b end
+        end
+        local n = #shown
+        local cols = math.max(1, math.min(RACK_PER_ROW, n))
+        local rows = math.max(1, math.ceil(n / RACK_PER_ROW))
+        for i, b in ipairs(shown) do
+            local row, col = math.floor((i - 1) / RACK_PER_ROW), (i - 1) % RACK_PER_ROW
+            local inRow = math.min(RACK_PER_ROW, n - row * RACK_PER_ROW)
+            b:ClearAllPoints()
+            b:SetPoint("TOP", rack, "TOP", (col - (inRow - 1) / 2) * (RACK_SIZE + 4), -6 - row * (RACK_SIZE + 4))
+        end
+        rack:SetSize(cols * (RACK_SIZE + 4) + 8, rows * (RACK_SIZE + 4) + 8)
+        rack:ClearAllPoints()
+        if cfg.vertical then
+            rack:SetPoint("RIGHT", icons[slot], "LEFT", -6, 0)
+        else
+            rack:SetPoint("BOTTOM", icons[slot], "TOP", 0, 8)
+        end
+        if n == 0 then rack:Hide() end
+    end
 end
 
 -- Taille d'une icône : grande quand l'arme manque de poison, petite sinon.
@@ -411,7 +507,8 @@ function P.IconTooltip(b, inWindow)
     GameTooltip:AddLine(" ")
     GameTooltip:AddLine(T("Clic gauche : appliquer le poison du set", "Left-click: apply the set's poison"), 0.8, 0.8, 0.8)
     if inWindow then GameTooltip:Show() return end
-    GameTooltip:AddLine(T("Clic droit : fenêtre Poisons", "Right-click: Poisons window"), 0.8, 0.8, 0.8)
+    GameTooltip:AddLine(T("Clic droit : choisir un poison", "Right-click: pick a poison"), 0.8, 0.8, 0.8)
+    GameTooltip:AddLine(T("Maj + clic droit : fenêtre Poisons", "Shift + right-click: Poisons window"), 0.8, 0.8, 0.8)
     GameTooltip:AddLine(T("Roulette : changer de set", "Mouse wheel: change set"), 0.8, 0.8, 0.8)
     GameTooltip:AddLine(T("Maj + clic gauche glissé : déplacer", "Shift + left-drag: move"), 0.6, 0.6, 0.6)
     if LEM then GameTooltip:AddLine(T("(ou dans le Mode Édition)", "(or in Edit Mode)"), 0.6, 0.6, 0.6) end
@@ -471,6 +568,7 @@ function P.Update()
         local text1 = Macro(slot, P.Wanted(slot)) or ""
         for _, b in ipairs(slotAppliers[slot]) do b:SetAttribute("macrotext1", text1) end
     end
+    FillRacks()
     if not apply.next then
         for _, b in ipairs(appliers) do b:SetAttribute("macrotext", "") end
         if P.ActiveSet() and not apply.reason then
