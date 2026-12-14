@@ -423,6 +423,7 @@ RefreshPreview = function()
         b:Show()
     end
     for i = #macroList + 1, #items do items[i]:Hide() end
+    box:SetHeight(math.max(230, #macroList * ITEM_H + 16))  -- le cadre suit le nombre de macros
     local m = macroList[selectedMacro]
     local state = MacroState(m)
     local st = STATES[state]
