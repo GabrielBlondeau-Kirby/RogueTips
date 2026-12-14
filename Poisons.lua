@@ -573,10 +573,50 @@ end
 function P.NewSet(name)
     name = CleanName(name)
     if name == "" then return end
-    db.sets[name] = db.sets[name] or {}
+    if db.sets[name] then
+        Print((T("Un set s'appelle déjà « %s ».", "A set is already named \"%s\".")):format(name))
+        return
+    end
+    db.sets[name] = {}
     db.active[CharKey()] = name
     P.Update()
     return name
+end
+
+local function FreeName(base)
+    if not db.sets[base] then return base end
+    for i = 2, 99 do
+        local n = ("%s (%d)"):format(base, i)
+        if not db.sets[n] then return n end
+    end
+end
+
+function P.RenameSet(old, new)
+    new = CleanName(new)
+    if not db.sets[old] or new == "" or new == old then return end
+    if db.sets[new] then
+        Print((T("Un set s'appelle déjà « %s ».", "A set is already named \"%s\".")):format(new))
+        return
+    end
+    db.sets[new], db.sets[old] = db.sets[old], nil
+    for k, v in pairs(db.active) do if v == old then db.active[k] = new end end
+    P.Update()
+end
+
+function P.DuplicateSet(name)
+    local s = db.sets[name]
+    if not s then return end
+    local copy = FreeName(name)
+    if not copy then return end
+    db.sets[copy] = { mh = s.mh, oh = s.oh }
+    db.active[CharKey()] = copy
+    P.Update()
+end
+
+function P.SelectSet(name)
+    if not db.sets[name] then return end
+    db.active[CharKey()] = name
+    P.Update()
 end
 
 function P.DeleteSet(name)
@@ -650,6 +690,20 @@ StaticPopupDialogs["ROGUETIPS_POISON_NEWSET"] = {
     button1 = OKAY, button2 = CANCEL, hasEditBox = true, maxLetters = 40,
     OnAccept = function(self) P.NewSet(Box(self):GetText()) end,
     EditBoxOnEnterPressed = function(self) P.NewSet(self:GetText()); self:GetParent():Hide() end,
+    timeout = 0, whileDead = true, hideOnEscape = true,
+}
+StaticPopupDialogs["ROGUETIPS_POISON_RENAME"] = {
+    text = T("Nouveau nom du set « %s » :", "New name for the set \"%s\":"),
+    button1 = OKAY, button2 = CANCEL, hasEditBox = true, maxLetters = 40,
+    OnShow = function(self, name)
+        local eb = Box(self)
+        eb:SetText(name or ""); eb:HighlightText(); eb:SetFocus()
+    end,
+    OnAccept = function(self, name) P.RenameSet(name, Box(self):GetText()) end,
+    EditBoxOnEnterPressed = function(self)
+        local dialog = self:GetParent()
+        P.RenameSet(dialog.data, self:GetText()); dialog:Hide()
+    end,
     timeout = 0, whileDead = true, hideOnEscape = true,
 }
 StaticPopupDialogs["ROGUETIPS_POISON_DELETE"] = {
@@ -827,11 +881,120 @@ local function NewPoison(fam)
     return b
 end
 
+local NewSetRow
+-- Une ligne de la liste des sets : ses deux poisons, son nom. Clic : le choisir ;
+-- double-clic : renommer ; clic droit : menu ; au survol, renommer et supprimer.
+local SET_ROWS = 10
+local function SetMenu(owner, name)
+    local items = {
+        { T("Renommer", "Rename"), function() StaticPopup_Show("ROGUETIPS_POISON_RENAME", name, nil, name) end },
+        { T("Dupliquer", "Duplicate"), function() P.DuplicateSet(name) end },
+        { T("Partager (code)", "Share (code)"), function() StaticPopup_Show("ROGUETIPS_POISON_EXPORT", nil, nil, P.Export(name)) end },
+        { T("Supprimer", "Delete"), function() StaticPopup_Show("ROGUETIPS_POISON_DELETE", name, nil, name) end },
+    }
+    if MenuUtil and MenuUtil.CreateContextMenu then
+        MenuUtil.CreateContextMenu(owner, function(_, root)
+            root:CreateTitle(name)
+            for _, it in ipairs(items) do root:CreateButton(it[1], it[2]) end
+        end)
+    else
+        items[3][2]()  -- sans menu : le code du set
+    end
+end
+
+local function TinyButton(parent, texture, tip, onClick)
+    local b = CreateFrame("Button", nil, parent)
+    b:SetSize(16, 16)
+    b:SetNormalTexture(texture)
+    b:SetHighlightTexture(texture, "ADD")
+    b:SetScript("OnClick", onClick)
+    b:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:SetText(tip); GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function(self) GameTooltip:Hide(); if not parent:IsMouseOver() then parent.tools:Hide() end end)
+    return b
+end
+
+NewSetRow = function(list, i)
+    local r = CreateFrame("Button", nil, list)
+    r:SetSize(150, 28)
+    r:SetPoint("TOPLEFT", 8, -28 - (i - 1) * 30)
+    r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    r.sel = r:CreateTexture(nil, "BACKGROUND")
+    r.sel:SetAllPoints()
+    r.sel:SetColorTexture(1, 0.82, 0, 0.18)
+    r:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+    r.mh = r:CreateTexture(nil, "ARTWORK")
+    r.mh:SetSize(20, 20)
+    r.mh:SetPoint("LEFT", 2, 0)
+    r.oh = r:CreateTexture(nil, "ARTWORK")
+    r.oh:SetSize(20, 20)
+    r.oh:SetPoint("LEFT", r.mh, "RIGHT", 2, 0)
+    r.name = r:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    r.name:SetPoint("LEFT", r.oh, "RIGHT", 6, 0)
+    r.name:SetPoint("RIGHT", -2, 0)
+    r.name:SetJustifyH("LEFT")
+    r.name:SetWordWrap(false)
+    r.tools = CreateFrame("Frame", nil, r)
+    r.tools:SetAllPoints()
+    r.tools:Hide()
+    local del = TinyButton(r, "Interface\\Buttons\\UI-GroupLoot-Pass-Up", T("Supprimer", "Delete"),
+        function() StaticPopup_Show("ROGUETIPS_POISON_DELETE", r.set, nil, r.set) end)
+    del:SetParent(r.tools)
+    del:SetPoint("RIGHT", -2, 0)
+    local ren = TinyButton(r, "Interface\\Buttons\\UI-GuildButton-PublicNote-Up", T("Renommer", "Rename"),
+        function() StaticPopup_Show("ROGUETIPS_POISON_RENAME", r.set, nil, r.set) end)
+    ren:SetParent(r.tools)
+    ren:SetPoint("RIGHT", del, "LEFT", -2, 0)
+    r:SetScript("OnClick", function(self, button)
+        if button == "RightButton" then SetMenu(self, self.set) else P.SelectSet(self.set) end
+    end)
+    r:SetScript("OnDoubleClick", function(self) StaticPopup_Show("ROGUETIPS_POISON_RENAME", self.set, nil, self.set) end)
+    r:SetScript("OnEnter", function(self)
+        self.tools:Show()
+        self.name:SetPoint("RIGHT", -40, 0)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(self.set)
+        local s = db.sets[self.set] or {}
+        GameTooltip:AddDoubleLine(T("Main droite", "Main hand"), s.mh and famByKey[s.mh] and famByKey[s.mh].label or "-", 1, 0.82, 0, 1, 1, 1)
+        GameTooltip:AddDoubleLine(T("Main gauche", "Off hand"), s.oh and famByKey[s.oh] and famByKey[s.oh].label or "-", 1, 0.82, 0, 1, 1, 1)
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine(T("Clic : choisir · double-clic : renommer · clic droit : menu",
+            "Click: choose · double-click: rename · right-click: menu"), 0.6, 0.8, 1, true)
+        GameTooltip:Show()
+    end)
+    r:SetScript("OnLeave", function(self)
+        GameTooltip:Hide()
+        if not self:IsMouseOver() then self.tools:Hide(); self.name:SetPoint("RIGHT", -2, 0) end
+    end)
+    return r
+end
+
+function P.RefreshSetList()
+    if not win then return end
+    local names, active = P.SetNames(), P.ActiveName()
+    win.setOffset = math.min(win.setOffset, math.max(0, #names - SET_ROWS))
+    for i, r in ipairs(win.setRows) do
+        local name = names[i + win.setOffset]
+        r.set = name
+        r:SetShown(name ~= nil)
+        if name then
+            local s = db.sets[name]
+            r.name:SetText(name)
+            r.sel:SetShown(name == active)
+            for _, k in ipairs({ "mh", "oh" }) do
+                local fam = famByKey[s[k] or ""]
+                r[k]:SetTexture(fam and ItemIcon(fam.ranks[#fam.ranks]) or "Interface\\PaperDoll\\UI-Backpack-EmptySlot")
+            end
+        end
+    end
+end
+
 local function BuildWindow()
     local ok, f = pcall(CreateFrame, "Frame", "RogueTipsPoisons", UIParent, "PortraitFrameTemplate")
     if not ok or not f then f = CreateFrame("Frame", "RogueTipsPoisons", UIParent, "BasicFrameTemplateWithInset") end
     win = f
-    f:SetSize(400, 560)
+    f:SetSize(570, 500)
     f:SetPoint("CENTER", 200, 0)
     f:SetFrameStrata("HIGH")
     f:SetToplevel(true)
@@ -851,37 +1014,32 @@ local function BuildWindow()
     end
     title:SetText("Poisons")
 
-    -- Sets
-    local setTitle = f:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    setTitle:SetPoint("TOPLEFT", 70, -36)
-    setTitle:SetText(T("Set", "Set"))
-    local prev = Button(f, "<", 24, function() P.CycleSet(-1) end)
-    prev:SetPoint("LEFT", setTitle, "RIGHT", 10, 0)
-    f.setName = f:CreateFontString(nil, "ARTWORK", "GameFontHighlightLarge")
-    f.setName:SetPoint("LEFT", prev, "RIGHT", 8, 0)
-    f.setName:SetWidth(180)
-    local nextB = Button(f, ">", 24, function() P.CycleSet(1) end)
-    nextB:SetPoint("LEFT", f.setName, "RIGHT", 8, 0)
-
-    local bNew = Button(f, T("Nouveau", "New"), 86, function() StaticPopup_Show("ROGUETIPS_POISON_NEWSET") end)
-    bNew:SetPoint("TOPLEFT", 16, -66)
-    local bDel = Button(f, T("Supprimer", "Delete"), 86, function()
-        local n = P.ActiveName()
-        if n then StaticPopup_Show("ROGUETIPS_POISON_DELETE", n, nil, n) end
+    -- Liste des sets, à gauche.
+    local list = CreateFrame("Frame", nil, f, "BackdropTemplate")
+    list:SetPoint("TOPLEFT", 12, -64)
+    list:SetPoint("BOTTOMLEFT", 12, 42)
+    list:SetWidth(166)
+    Backdrop(list)
+    local lt = list:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    lt:SetPoint("TOPLEFT", 10, -9)
+    lt:SetText(T("Sets", "Sets"))
+    f.setRows, f.setOffset = {}, 0
+    for i = 1, SET_ROWS do f.setRows[i] = NewSetRow(list, i) end
+    list:EnableMouseWheel(true)
+    list:SetScript("OnMouseWheel", function(_, delta)
+        local max = math.max(0, #P.SetNames() - SET_ROWS)
+        f.setOffset = math.min(max, math.max(0, f.setOffset - delta))
+        P.RefreshSetList()
     end)
-    bDel:SetPoint("LEFT", bNew, "RIGHT", 4, 0)
-    local bShare = Button(f, T("Partager", "Share"), 86, function()
-        local n = P.ActiveName()
-        if n then StaticPopup_Show("ROGUETIPS_POISON_EXPORT", nil, nil, P.Export(n)) end
-    end)
-    bShare:SetPoint("LEFT", bDel, "RIGHT", 4, 0)
-    local bImport = Button(f, T("Importer", "Import"), 86, function() StaticPopup_Show("ROGUETIPS_POISON_IMPORT") end)
-    bImport:SetPoint("LEFT", bShare, "RIGHT", 4, 0)
+    local bImport = Button(list, T("Importer un code", "Import a code"), 150, function() StaticPopup_Show("ROGUETIPS_POISON_IMPORT") end)
+    bImport:SetPoint("BOTTOM", 0, 8)
+    local bNew = Button(list, T("+ Nouveau set", "+ New set"), 150, function() StaticPopup_Show("ROGUETIPS_POISON_NEWSET") end)
+    bNew:SetPoint("BOTTOM", bImport, "TOP", 0, 4)
 
     -- Les deux armes : main gauche à gauche, main droite à droite.
     local arms = CreateFrame("Frame", nil, f, "BackdropTemplate")
-    arms:SetPoint("TOPLEFT", 12, -98)
-    arms:SetPoint("TOPRIGHT", -12, -98)
+    arms:SetPoint("TOPLEFT", 186, -30)
+    arms:SetPoint("TOPRIGHT", -12, -30)
     arms:SetHeight(150)
     Backdrop(arms)
     f.slots = { [17] = NewSlot(17), [16] = NewSlot(16) }
@@ -902,7 +1060,7 @@ local function BuildWindow()
     -- Les poisons : 3 par ligne, la dernière centrée.
     local box = CreateFrame("Frame", nil, f, "BackdropTemplate")
     box:SetPoint("TOP", go, "BOTTOM", 0, -8)
-    box:SetPoint("LEFT", 12, 0)
+    box:SetPoint("LEFT", 186, 0)
     box:SetPoint("RIGHT", -12, 0)
     box:SetHeight(176)
     Backdrop(box)
@@ -923,7 +1081,7 @@ local function BuildWindow()
     -- Composants et boutons du bas.
     f.reagents = f:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
     f.reagents:SetPoint("TOPLEFT", box, "BOTTOMLEFT", 6, -8)
-    f.reagents:SetWidth(370)
+    f.reagents:SetWidth(360)
     f.reagents:SetJustifyH("LEFT")
     f.reagents:SetSpacing(2)
 
@@ -973,7 +1131,7 @@ function P.RefreshWindow()
     if not win or not win:IsShown() then return end
     P.ScanBags()
     local name = P.ActiveName()
-    win.setName:SetText(name or T("|cff888888aucun : déposez un poison|r", "|cff888888none: drop a poison|r"))
+    P.RefreshSetList()
     for slot, b in pairs(win.slots) do
         local w = weapon[slot]
         local tex = GetInventoryItemTexture("player", slot)
