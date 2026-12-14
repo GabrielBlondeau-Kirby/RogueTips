@@ -19,5 +19,6 @@ jobs:
       - name: Fichiers du .toc présents
         run: |
           grep -v '^#' RogueTips.toc | sed 's/\r$//' | grep -v '^\s*$' | while read -r f; do
+            f=$(printf '%s' "$f" | tr '\\' '/')
             test -f "$f" || { echo "manque : $f"; exit 1; }
           done

@@ -4,6 +4,7 @@
 
 - Lockpicking: points gained this session (skill before and after, time, chests opened, junkboxes stolen) in the Lockpicking settings and in `/roguetips crochetage`, with your last 5 sessions per character. A `/reload` or coming back within 30 minutes continues the same session.
 - Automatic releases: each version tag builds the zip, creates the GitHub release and uploads it to CurseForge.
+- New **Poisons** module: weapon status icons (row or column, order and sizes adjustable: big when a poison is missing, small when applied, movable with Shift + left-drag or in Edit Mode; mouse wheel changes set; can hide while the poison is fine; right-click opens a rack to apply any poison from your bags, Shift + right-click opens the window) with time and charges left, a button and a "Poisons" macro that apply your set's poison to the weapon that needs it (one click per weapon), visual and sound alert in arenas, battlegrounds, raids and dungeons (sound and volume can be changed), poison sets (drag a poison onto a weapon to build one; list with rename, duplicate and right-click menu) shared between characters with a share code, rank choice (strongest, weakest or most in stock), reapply thresholds, bag stock, Craft button and automatic reagent buying at the vendor. `/roguetips poisons` opens its window.
 - Minimap icon: Shift + left-click shows or hides the Pick Pocket window (this session's steals).
 
 ## 0.9.0
