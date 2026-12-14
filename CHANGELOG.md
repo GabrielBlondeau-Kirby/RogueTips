@@ -2,7 +2,7 @@
 
 ## 0.10.0
 
-- New **Poisons** module: weapon status icons (row or column, order and sizes adjustable: big when a poison is missing, small when applied, movable in Edit Mode) with time and charges left, a button and a "Poisons" macro that apply your set's poison to the weapon that needs it (one click per weapon), visual and sound alert in arenas, battlegrounds, raids and dungeons (sound and volume can be changed), poison sets (drag a poison onto a weapon to build one) shared between characters with a share code, rank choice (strongest, weakest or most in stock), reapply thresholds, bag stock, Craft button and automatic reagent buying at the vendor. `/roguetips poisons` opens its window.
+- New **Poisons** module: weapon status icons (row or column, order and sizes adjustable: big when a poison is missing, small when applied, movable with Shift + left-drag or in Edit Mode) with time and charges left, a button and a "Poisons" macro that apply your set's poison to the weapon that needs it (one click per weapon), visual and sound alert in arenas, battlegrounds, raids and dungeons (sound and volume can be changed), poison sets (drag a poison onto a weapon to build one) shared between characters with a share code, rank choice (strongest, weakest or most in stock), reapply thresholds, bag stock, Craft button and automatic reagent buying at the vendor. `/roguetips poisons` opens its window.
 - Minimap icon: Shift + left-click shows or hides the Pick Pocket window (this session's steals).
 
 ## 0.9.0

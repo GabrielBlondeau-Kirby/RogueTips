@@ -283,6 +283,9 @@ local function NewIcon(slot)
     b:RegisterForClicks(CLICKS)
     b:SetAttribute("type1", "macro")
     b:SetAttribute("macrotext1", "")
+    -- Maj + clic gauche sert à déplacer : il n'applique rien.
+    b:SetAttribute("shift-type1", "macro")
+    b:SetAttribute("shift-macrotext1", "")
     -- Le visuel est un cadre simple : sa taille peut changer même en combat
     -- (pas celle du bouton sécurisé).
     local face = CreateFrame("Frame", nil, b)
@@ -320,12 +323,17 @@ local function NewIcon(slot)
     end)
     b:SetScript("OnEnter", function(self) P.IconTooltip(self) end)
     b:SetScript("OnLeave", GameTooltip_Hide)
-    -- Repli sans LibEditMode : Maj + glisser déplace les icônes.
+    -- Maj + clic gauche maintenu : déplace la barre (hors combat), en plus du Mode Édition.
     b:RegisterForDrag("LeftButton")
     b:SetScript("OnDragStart", function()
-        if not LEM and IsShiftKeyDown() and not InCombatLockdown() then bar:StartMoving() end
+        if IsShiftKeyDown() and not InCombatLockdown() then
+            bar.moving = true
+            bar:StartMoving()
+        end
     end)
     b:SetScript("OnDragStop", function()
+        if not bar.moving then return end
+        bar.moving = false
         bar:StopMovingOrSizing()
         local point, _, rel, x, y = bar:GetPoint()
         cfg.point = { point, rel, x, y }
@@ -401,11 +409,8 @@ function P.IconTooltip(b, inWindow)
     GameTooltip:AddLine(T("Clic gauche : appliquer le poison du set", "Left-click: apply the set's poison"), 0.8, 0.8, 0.8)
     if inWindow then GameTooltip:Show() return end
     GameTooltip:AddLine(T("Clic droit : fenêtre Poisons", "Right-click: Poisons window"), 0.8, 0.8, 0.8)
-    if LEM then
-        GameTooltip:AddLine(T("Déplacer : Mode Édition", "Move: Edit Mode"), 0.6, 0.6, 0.6)
-    else
-        GameTooltip:AddLine(T("Maj + glisser : déplacer", "Shift + drag: move"), 0.6, 0.6, 0.6)
-    end
+    GameTooltip:AddLine(T("Maj + clic gauche glissé : déplacer", "Shift + left-drag: move"), 0.6, 0.6, 0.6)
+    if LEM then GameTooltip:AddLine(T("(ou dans le Mode Édition)", "(or in Edit Mode)"), 0.6, 0.6, 0.6) end
     GameTooltip:Show()
 end
 
