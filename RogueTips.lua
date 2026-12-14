@@ -103,6 +103,9 @@ local function BuildMacros()
             .. "; [equipped:" .. WeaponType("GUN") .. "] " .. n.GUN
             .. "; [equipped:" .. WeaponType("CROSSBOW") .. "] " .. n.CROSSBOW
             .. "; [equipped:" .. WeaponType("THROWN") .. "] " .. n.THROW },
+        -- Poisons : applique le poison du set à l'arme qui en a besoin (module Poisons).
+        { name = "Poisons", icon = "Ability_Poisons", iconPath = "Interface\\Icons\\Ability_Poisons",
+          body = "/click RogueTipsPoisonApply" },
     }
 end
 
@@ -266,6 +269,7 @@ local function CheckBox(anchor, label, tip, get, set)
     local note = cb:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
     note:SetPoint("TOPLEFT", text, "BOTTOMLEFT", 0, -2)
     note:SetText(tip)
+    cb.note = note
     cb:SetScript("OnClick", function(self) set(self:GetChecked() and true or false) end)
     cb.Refresh = function(self) self:SetChecked(get()) end
     checkboxes[#checkboxes + 1] = cb
@@ -293,6 +297,9 @@ local cbDebug = CheckBox(cbMacros,
     function() return debug end,
     function(v) debug = v end)
 cbDebug:SetPoint("TOPLEFT", cbMacros, "BOTTOMLEFT", 0, -22)
+-- Deux colonnes : la note reste dans la sienne, sur deux lignes au besoin.
+cbDebug.note:SetWidth(290)
+cbDebug.note:SetJustifyH("LEFT")
 
 local SetMinimapShown  -- défini avec l'icône de la minimap, plus bas
 local cbMinimap = CheckBox(cbDebug,
@@ -420,6 +427,7 @@ RefreshPreview = function()
         b:Show()
     end
     for i = #macroList + 1, #items do items[i]:Hide() end
+    box:SetHeight(math.max(230, #macroList * ITEM_H + 16))  -- le cadre suit le nombre de macros
     local m = macroList[selectedMacro]
     local state = MacroState(m)
     local st = STATES[state]
@@ -597,6 +605,10 @@ SlashCmdList.ROGUETIPS = function(msg)
         Print("debug " .. (debug and T("activé", "on") or T("désactivé", "off")) .. ".")
     elseif msg == "crochetage" or msg == "lockpick" then
         if ns.lockpick then ns.lockpick.PrintNext() end
+    elseif msg == "poisons" or msg == "poison" then
+        if ns.poisons then ns.poisons.ToggleWindow() end
+    elseif msg == "poisons debug" then
+        if ns.poisons then ns.poisons.Debug() end
     elseif msg == "crochetage debug" or msg == "lockpick debug" then
         if ns.lockpick then ns.lockpick.ToggleDebug() end
     else
