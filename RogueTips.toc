@@ -7,11 +7,13 @@
 ## Version: @project-version@
 ## SavedVariables: RogueTipsDB
 ## SavedVariablesPerCharacter: StealHistoryDB
-## OptionalDeps: OpenMap
+## OptionalDeps: OpenMap, LibEditMode
 ## X-License: MIT
 ## X-Website: https://github.com/GabrielBlondeau-Kirby/RogueTips
 ## X-Curse-Project-ID: 1872874
 
+Libs\LibEditMode\LibStub\LibStub.lua
+Libs\LibEditMode\embed.xml
 RogueTips.lua
 Locales.lua
 Options.lua
@@ -20,4 +22,6 @@ StealJournal.lua
 DamageText.lua
 LockpickData.lua
 LockpickMap.lua
+PoisonData.lua
+Poisons.lua
 Init.lua
