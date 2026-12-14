@@ -478,10 +478,11 @@ end
 local ALERT_KIND = { arena = "alertArena", pvp = "alertPvp", raid = "alertRaid", party = "alertParty" }
 local lastSignature, restoreAt = nil, nil
 
-function P.PlayAlert()
-    if not cfg.soundOn then return end
+-- test : appelé depuis les réglages ; dit si le client n'a pas ce son.
+function P.PlayAlert(test)
+    if not cfg.soundOn and not test then return end
     local s = SOUNDS[cfg.sound] or SOUNDS[1]
-    local kit = s and SOUNDKIT and SOUNDKIT[s.kit]
+    local kit = s and ((SOUNDKIT and SOUNDKIT[s.kit]) or s.id)
     if not kit then return end
     -- Le volume passe par le canal « Dialogue », remis comme avant 4 s plus tard.
     if not restoreAt then
@@ -494,7 +495,11 @@ function P.PlayAlert()
     end
     SetCVar("Sound_EnableDialog", 1)
     SetCVar("Sound_DialogVolume", (cfg.volume or 80) / 100)
-    PlaySound(kit, "Dialog")
+    local ok, willPlay = pcall(PlaySound, kit, "Dialog")
+    if test and (not ok or willPlay == false) then
+        Print((T("Le son « %s » n'existe pas sur ce client : choisissez-en un autre.",
+            "The sound \"%s\" doesn't exist on this client: pick another one.")):format(T(s.fr, s.en)))
+    end
 end
 
 local function Flash(on)
@@ -1115,26 +1120,34 @@ local cbRaid = Check(cbPvp, 0, -2, T("Raid", "Raid"), "alertRaid")
 local cbParty = Check(cbRaid, 0, -2, T("Donjon", "Dungeon"), "alertParty")
 local cbSound = Check(cbParty, 0, -8, T("Avec un son", "With a sound"), "soundOn")
 
-local soundPrev = Button(panel, "<", 24, function()
-    cfg.sound = (cfg.sound - 2) % #SOUNDS + 1; Refresh(); P.PlayAlert()
-end)
-soundPrev:SetPoint("TOPLEFT", cbSound, "BOTTOMLEFT", 28, -4)
-local soundName = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-soundName:SetPoint("LEFT", soundPrev, "RIGHT", 8, 0)
-soundName:SetWidth(150)
-local soundNext = Button(panel, ">", 24, function()
-    cfg.sound = cfg.sound % #SOUNDS + 1; Refresh(); P.PlayAlert()
-end)
-soundNext:SetPoint("LEFT", soundName, "RIGHT", 8, 0)
-refreshers[#refreshers + 1] = function()
-    local s = SOUNDS[cfg.sound] or SOUNDS[1]
-    soundName:SetText(s and T(s.fr, s.en) or "?")
+-- Liste déroulante des sons (choisir un son le fait entendre) ; à défaut, < nom >.
+local function SoundLabel(i) local s = SOUNDS[i]; return s and T(s.fr, s.en) or "?" end
+local function ChooseSound(i) cfg.sound = i; Refresh(); P.PlayAlert(true) end
+local okDrop, soundMenu = pcall(CreateFrame, "DropdownButton", nil, panel, "WowStyle1DropdownTemplate")
+if okDrop and soundMenu and soundMenu.SetupMenu then
+    soundMenu:SetWidth(200)
+    soundMenu:SetPoint("TOPLEFT", cbSound, "BOTTOMLEFT", 28, -4)
+    soundMenu:SetupMenu(function(_, root)
+        for i in ipairs(SOUNDS) do
+            root:CreateRadio(SoundLabel(i), function() return cfg.sound == i end, function() ChooseSound(i) end, i)
+        end
+    end)
+    refreshers[#refreshers + 1] = function() if soundMenu.GenerateMenu then soundMenu:GenerateMenu() end end
+else
+    soundMenu = Button(panel, "<", 24, function() ChooseSound((cfg.sound - 2) % #SOUNDS + 1) end)
+    soundMenu:SetPoint("TOPLEFT", cbSound, "BOTTOMLEFT", 28, -4)
+    local soundName = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    soundName:SetPoint("LEFT", soundMenu, "RIGHT", 8, 0)
+    soundName:SetWidth(150)
+    local soundNext = Button(panel, ">", 24, function() ChooseSound(cfg.sound % #SOUNDS + 1) end)
+    soundNext:SetPoint("LEFT", soundName, "RIGHT", 8, 0)
+    refreshers[#refreshers + 1] = function() soundName:SetText(SoundLabel(cfg.sound)) end
 end
-local sVol = Slider(soundPrev, 0, -24, 0, 100, 5, function(v) return (T("Volume : %d %%", "Volume: %d%%")):format(v) end, "volume")
+local sVol = Slider(soundMenu, 0, -24, 0, 100, 5, function(v) return (T("Volume : %d %%", "Volume: %d%%")):format(v) end, "volume")
 local test = Button(panel, T("Tester l'alerte", "Test the alert"), 130, function()
     Flash(true)
     C_Timer.After(5, function() Flash(false) end)
-    P.PlayAlert()
+    P.PlayAlert(true)
 end)
 test:SetPoint("TOPLEFT", sVol, "BOTTOMLEFT", -4, -22)
 

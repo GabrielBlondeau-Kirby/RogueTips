@@ -26,11 +26,15 @@ ns.poisonReagents = {
     { id = 5140, fr = "Poudre éclipsante",        en = "Flash Powder" },
 }
 
--- Sons d'alerte (ceux que le client connaît).
+-- Sons d'alerte : nom dans SOUNDKIT si le client l'a, sinon son numéro.
 ns.poisonSounds = {
-    { kit = "RAID_WARNING",                 fr = "Avertissement de raid", en = "Raid warning" },
-    { kit = "READY_CHECK",                  fr = "Appel",                 en = "Ready check" },
-    { kit = "ALARM_CLOCK_WARNING_3",        fr = "Réveil",                en = "Alarm clock" },
-    { kit = "UI_RAID_BOSS_WHISPER_WARNING", fr = "Alerte de boss",        en = "Boss warning" },
-    { kit = "LEVELUPSOUND",                 fr = "Niveau supérieur",      en = "Level up" },
+    { kit = "RAID_WARNING",                 id = 8959,  fr = "Avertissement de raid", en = "Raid warning" },
+    { kit = "READY_CHECK",                  id = 8960,  fr = "Appel",                 en = "Ready check" },
+    { kit = "ALARM_CLOCK_WARNING_3",        id = 12889, fr = "Réveil",                en = "Alarm clock" },
+    { kit = "RAID_BOSS_EMOTE_WARNING",      id = 12197, fr = "Emote de boss",         en = "Boss emote" },
+    { kit = "UI_RAID_BOSS_WHISPER_WARNING", id = 37666, fr = "Alerte de boss",        en = "Boss warning" },
+    { kit = "LEVELUPSOUND",                 id = 888,   fr = "Niveau supérieur",      en = "Level up" },
+    { kit = "PVPTHROUGHQUEUE",              id = 8459,  fr = "Entrée en champ de bataille", en = "Battleground ready" },
+    { kit = "IG_QUEST_FAILED",              id = 847,   fr = "Quête échouée",         en = "Quest failed" },
+    { kit = "TELL_MESSAGE",                 id = 3081,  fr = "Message privé",         en = "Whisper" },
 }
