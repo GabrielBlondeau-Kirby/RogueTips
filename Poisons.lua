@@ -1372,13 +1372,13 @@ cbSwap:SetPoint("TOPLEFT", cbVert, "TOPLEFT", 150, 0)
 local sLowSize = Slider(cbVert, 8, -22, 20, 80, 2, function(v) return (T("Poison manquant : %d px", "Poison missing: %d px")):format(v) end, "sizeLow")
 local sScale = Slider(sLowSize, 0, -34, 16, 64, 2, function(v) return (T("Poison appliqué : %d px", "Poison applied: %d px")):format(v) end, "sizeOk")
 
-local hRe = Header(sScale, -4, -30, T("Réappliquer quand il reste…", "Reapply when there is…"))
+local hRe = Header(sScale, -4, -24, T("Réappliquer quand il reste…", "Reapply when there is…"))
 local cbTime = Check(hRe, -4, -4, T("moins de X minutes", "less than X minutes"), "useTime")
 local sTime = Slider(cbTime, 8, -20, 1, 30, 1, function(v) return (T("%d min", "%d min")):format(v) end, "minTime")
 local cbCharges = Check(sTime, -8, -22, T("moins de X charges", "fewer than X charges"), "useCharges")
 local sCharges = Slider(cbCharges, 8, -20, 1, 60, 1, function(v) return (T("%d charges", "%d charges")):format(v) end, "minCharges")
 
-local hRank = Header(sCharges, -4, -30, T("Poison utilisé dans les sacs", "Poison used from your bags"))
+local hRank = Header(sCharges, -4, -24, T("Poison utilisé dans les sacs", "Poison used from your bags"))
 local RANKS = {
     { "strong", T("Le rang le plus fort", "The strongest rank") },
     { "weak", T("Le rang le plus faible", "The weakest rank") },
@@ -1468,9 +1468,11 @@ for i, r in ipairs(REAGENTS) do
 end
 
 local openWin = Button(panel, T("Ouvrir la fenêtre Poisons", "Open the Poisons window"), 220, function() P.ToggleWindow() end)
-openWin:SetPoint("BOTTOMLEFT", 16, 16)
+openWin:SetPoint("TOPRIGHT", -16, -16)
 local known = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-known:SetPoint("LEFT", openWin, "RIGHT", 12, 0)
+known:SetPoint("BOTTOMRIGHT", -16, 16)
+known:SetWidth(220)
+known:SetJustifyH("RIGHT")
 refreshers[#refreshers + 1] = function()
     known:SetText(Known() and "" or T("Les poisons s'apprennent au niveau 20 : le module s'affichera alors.",
         "Poisons are learned at level 20: the module will show up then."))
