@@ -269,6 +269,7 @@ local function CheckBox(anchor, label, tip, get, set)
     local note = cb:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
     note:SetPoint("TOPLEFT", text, "BOTTOMLEFT", 0, -2)
     note:SetText(tip)
+    cb.note = note
     cb:SetScript("OnClick", function(self) set(self:GetChecked() and true or false) end)
     cb.Refresh = function(self) self:SetChecked(get()) end
     checkboxes[#checkboxes + 1] = cb
@@ -296,6 +297,9 @@ local cbDebug = CheckBox(cbMacros,
     function() return debug end,
     function(v) debug = v end)
 cbDebug:SetPoint("TOPLEFT", cbMacros, "BOTTOMLEFT", 0, -22)
+-- Deux colonnes : la note reste dans la sienne, sur deux lignes au besoin.
+cbDebug.note:SetWidth(290)
+cbDebug.note:SetJustifyH("LEFT")
 
 local SetMinimapShown  -- défini avec l'icône de la minimap, plus bas
 local cbMinimap = CheckBox(cbDebug,
