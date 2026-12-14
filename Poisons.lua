@@ -323,6 +323,9 @@ local function NewIcon(slot)
     end)
     b:SetScript("OnEnter", function(self) P.IconTooltip(self) end)
     b:SetScript("OnLeave", GameTooltip_Hide)
+    -- Roulette : set suivant ou précédent.
+    b:EnableMouseWheel(true)
+    b:SetScript("OnMouseWheel", function(self, delta) P.WheelSet(delta, self) end)
     -- Maj + clic gauche maintenu : déplace la barre (hors combat), en plus du Mode Édition.
     b:RegisterForDrag("LeftButton")
     b:SetScript("OnDragStart", function()
@@ -409,6 +412,7 @@ function P.IconTooltip(b, inWindow)
     GameTooltip:AddLine(T("Clic gauche : appliquer le poison du set", "Left-click: apply the set's poison"), 0.8, 0.8, 0.8)
     if inWindow then GameTooltip:Show() return end
     GameTooltip:AddLine(T("Clic droit : fenêtre Poisons", "Right-click: Poisons window"), 0.8, 0.8, 0.8)
+    GameTooltip:AddLine(T("Roulette : changer de set", "Mouse wheel: change set"), 0.8, 0.8, 0.8)
     GameTooltip:AddLine(T("Maj + clic gauche glissé : déplacer", "Shift + left-drag: move"), 0.6, 0.6, 0.6)
     if LEM then GameTooltip:AddLine(T("(ou dans le Mode Édition)", "(or in Edit Mode)"), 0.6, 0.6, 0.6) end
     GameTooltip:Show()
@@ -929,6 +933,25 @@ local function BuildWindow()
         if P.panel and ns.Options then ns.Options.Open(P.panel) end
     end)
     settings:SetPoint("BOTTOMRIGHT", -16, 12)
+end
+
+-- Nom du set affiché un instant au-dessus des icônes.
+local setLabel = bar:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+setLabel:SetPoint("BOTTOM", bar, "TOP", 0, 2)
+setLabel:Hide()
+local labelUntil = 0
+
+function P.WheelSet(delta, icon)
+    if #P.SetNames() < 2 then
+        if #P.SetNames() == 0 then Print(T("Aucun set : créez-en un dans la fenêtre Poisons.", "No set: create one in the Poisons window.")) end
+        return
+    end
+    P.CycleSet(delta > 0 and -1 or 1)
+    setLabel:SetText(P.ActiveName() .. (InCombatLockdown() and T(" |cffff9933(après le combat)|r", " |cffff9933(after combat)|r") or ""))
+    setLabel:Show()
+    labelUntil = GetTime() + 2
+    C_Timer.After(2.1, function() if GetTime() >= labelUntil then setLabel:Hide() end end)
+    if icon and GameTooltip:IsOwned(icon) then P.IconTooltip(icon) end
 end
 
 function P.CycleSet(step)
