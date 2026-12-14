@@ -400,7 +400,8 @@ local function NewRack(slot)
         secure:WrapScript(b, "OnClick", [[ return nil, "close" ]], [[ self:GetParent():Hide() ]])
         rack.buttons[i] = b
     end
-    icon:SetFrameRef("rack", rack)
+    -- (SetFrameRef n'est une méthode que des cadres SecureHandler : fonction globale)
+    SecureHandlerSetFrameRef(icon, "rack", rack)
     -- Clic droit seul : ouvre ou ferme le rack (et n'applique rien).
     secure:WrapScript(icon, "OnClick", [[
         if button == "RightButton" and not IsShiftKeyDown() then
