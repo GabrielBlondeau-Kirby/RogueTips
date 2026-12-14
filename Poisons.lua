@@ -31,7 +31,7 @@ local ICON = "Interface\\Icons\\Ability_Poisons"
 local LEM = LibStub and LibStub("LibEditMode", true)
 
 local DEFAULTS = {
-    bar = true, vertical = false, swap = false, scale = 100, sizeOk = 30, sizeLow = 48, point = { "CENTER", "CENTER", 0, -200 },
+    bar = true, vertical = false, swap = false, hideOk = false, scale = 100, sizeOk = 30, sizeLow = 48, point = { "CENTER", "CENTER", 0, -200 },
     useTime = true, minTime = 5, useCharges = true, minCharges = 10,
     rank = "strong", lowStock = 5,
     alertArena = true, alertPvp = true, alertRaid = true, alertParty = true,
@@ -321,8 +321,8 @@ local function NewIcon(slot)
     b:HookScript("OnClick", function(_, button)
         if button == "RightButton" and P.ToggleWindow then P.ToggleWindow() end
     end)
-    b:SetScript("OnEnter", function(self) P.IconTooltip(self) end)
-    b:SetScript("OnLeave", GameTooltip_Hide)
+    b:SetScript("OnEnter", function(self) self.hover = true; P.Paint(); P.IconTooltip(self) end)
+    b:SetScript("OnLeave", function(self) self.hover = false; P.Paint(); GameTooltip:Hide() end)
     -- Roulette : set suivant ou précédent.
     b:EnableMouseWheel(true)
     b:SetScript("OnMouseWheel", function(self, delta) P.WheelSet(delta, self) end)
@@ -442,9 +442,14 @@ local function Paint()
         if low and w.has then b.time:SetTextColor(1, 0.3, 0.3) else b.time:SetTextColor(1, 1, 1) end
         b.charges:SetText(w.has and w.charges > 0 and w.charges or "")
         b:SetAlpha(w.equipped and 1 or 0.35)
+        -- Option : l'icône s'efface quand son poison est en place (réapparaît au
+        -- survol et dans le Mode Édition). Transparence seulement : permise en combat.
+        local editing = LEM and LEM.IsInEditMode and LEM:IsInEditMode()
+        b.face:SetAlpha((cfg.hideOk and not low and not b.hover and not editing) and 0 or 1)
     end
     if resize then Arrange() end
 end
+P.Paint = Paint
 
 -- Prépare les macros des boutons (hors combat seulement).
 function P.Update()
@@ -1103,7 +1108,8 @@ end
 -- Colonne de gauche : icônes, seuils, rang.
 local hBar = Header(sub, 0, -18, T("Icônes", "Icons"))
 local cbBar = Check(hBar, -4, -4, T("Afficher les icônes des armes", "Show the weapon icons"), "bar")
-local cbVert = Check(cbBar, 0, -2, T("En colonne", "In a column"), "vertical")
+local cbHide = Check(cbBar, 0, -2, T("Cacher l'icône quand le poison est en place", "Hide an icon while its poison is fine"), "hideOk")
+local cbVert = Check(cbHide, 0, -2, T("En colonne", "In a column"), "vertical")
 local cbSwap = Check(cbBar, 0, -2, T("Inverser l'ordre", "Swap the order"), "swap")
 cbSwap:SetPoint("TOPLEFT", cbVert, "TOPLEFT", 150, 0)
 local sLowSize = Slider(cbVert, 8, -22, 20, 80, 2, function(v) return (T("Poison manquant : %d px", "Poison missing: %d px")):format(v) end, "sizeLow")
@@ -1225,12 +1231,18 @@ local function RegisterEditMode()
     LEM:AddFrame(bar, function(_, _, point, x, y)
         cfg.point = { point, point, x, y }
     end, { point = d[1], x = d[3], y = d[4] }, bar.editModeName)
+    -- Les icônes cachées réapparaissent pendant le Mode Édition.
+    LEM:RegisterCallback("enter", function() C_Timer.After(0, P.Paint) end)
+    LEM:RegisterCallback("exit", function() C_Timer.After(0, P.Paint) end)
     local sel = LEM.frameSelections and LEM.frameSelections[bar]
     if sel then sel:SetFrameLevel(bar:GetFrameLevel() + 20) end
     LEM:AddFrameSettings(bar, {
         { kind = LEM.SettingType.Checkbox, name = T("En colonne", "In a column"), default = false,
           get = function() return cfg.vertical end,
           set = function(_, v) cfg.vertical = v and true or false; P.Layout(); Refresh() end },
+        { kind = LEM.SettingType.Checkbox, name = T("Cacher si poison en place", "Hide while poison is fine"), default = false,
+          get = function() return cfg.hideOk end,
+          set = function(_, v) cfg.hideOk = v and true or false; P.Update(); Refresh() end },
         { kind = LEM.SettingType.Checkbox, name = T("Inverser l'ordre", "Swap the order"), default = false,
           get = function() return cfg.swap end,
           set = function(_, v) cfg.swap = v and true or false; P.Layout(); Refresh() end },
