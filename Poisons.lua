@@ -31,7 +31,7 @@ local ICON = "Interface\\Icons\\Ability_Poisons"
 local LEM = LibStub and LibStub("LibEditMode", true)
 
 local DEFAULTS = {
-    bar = true, vertical = false, scale = 100, point = { "CENTER", "CENTER", 0, -200 },
+    bar = true, vertical = false, swap = false, scale = 100, sizeOk = 30, sizeLow = 48, point = { "CENTER", "CENTER", 0, -200 },
     useTime = true, minTime = 5, useCharges = true, minCharges = 10,
     rank = "strong", lowStock = 5,
     alertArena = true, alertPvp = true, alertRaid = true, alertParty = true,
@@ -283,23 +283,29 @@ local function NewIcon(slot)
     b:RegisterForClicks(CLICKS)
     b:SetAttribute("type1", "macro")
     b:SetAttribute("macrotext1", "")
-    b.icon = b:CreateTexture(nil, "ARTWORK")
+    -- Le visuel est un cadre simple : sa taille peut changer même en combat
+    -- (pas celle du bouton sécurisé).
+    local face = CreateFrame("Frame", nil, b)
+    face:SetPoint("CENTER")
+    face:SetSize(36, 36)
+    b.face = face
+    b.icon = face:CreateTexture(nil, "ARTWORK")
     b.icon:SetAllPoints()
     b.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-    b.border = b:CreateTexture(nil, "OVERLAY")
+    b.border = face:CreateTexture(nil, "OVERLAY")
     b.border:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
     b.border:SetBlendMode("ADD")
     b.border:SetPoint("CENTER")
     b.border:SetSize(64, 64)
-    b.time = b:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
-    b.time:SetPoint("TOP", b, "BOTTOM", 0, -1)
-    b.charges = b:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
+    b.time = face:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
+    b.time:SetPoint("TOP", face, "BOTTOM", 0, -1)
+    b.charges = face:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
     b.charges:SetPoint("BOTTOMRIGHT", -2, 2)
-    b.hand = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    b.hand = face:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     b.hand:SetPoint("TOPLEFT", 2, -2)
     b.hand:SetText(slot == 16 and T("D", "M") or T("G", "O"))
     -- Clignotement de l'alerte.
-    b.flash = b:CreateTexture(nil, "OVERLAY")
+    b.flash = face:CreateTexture(nil, "OVERLAY")
     b.flash:SetAllPoints()
     b.flash:SetColorTexture(1, 0.1, 0.1, 0.45)
     b.flash:Hide()
@@ -333,18 +339,37 @@ for _, slot in ipairs(SLOTS) do
     slotAppliers[slot][1] = icons[slot]
 end
 
+-- Taille d'une icône : grande quand l'arme manque de poison, petite sinon.
+local function IconSize(slot)
+    local w = weapon[slot]
+    return (w.equipped and P.Missing(slot)) and cfg.sizeLow or cfg.sizeOk
+end
+
+-- Place les icônes à leur taille du moment (hors combat : le bouton suit le visuel).
+local function Arrange()
+    if InCombatLockdown() then P.dirty = true return end
+    local order = cfg.swap and { 17, 16 } or { 16, 17 }
+    local s1, s2 = IconSize(order[1]), IconSize(order[2])
+    local a, b = icons[order[1]], icons[order[2]]
+    a:SetSize(s1, s1); b:SetSize(s2, s2)
+    a:ClearAllPoints(); b:ClearAllPoints()
+    if cfg.vertical then
+        local w = math.max(s1, s2)
+        a:SetPoint("TOP", bar, "TOP", 0, -2)
+        b:SetPoint("TOP", a, "BOTTOM", 0, -18)
+        bar:SetSize(w + 4, s1 + s2 + 40)
+    else
+        local h = math.max(s1, s2)
+        a:SetPoint("LEFT", bar, "LEFT", 2, 7)
+        b:SetPoint("LEFT", a, "RIGHT", 6, 0)
+        bar:SetSize(s1 + s2 + 10, h + 20)
+    end
+end
+P.Arrange = Arrange
+
 function P.Layout()
     if InCombatLockdown() then P.dirty = true return end
-    local a, b = icons[16], icons[17]
-    a:ClearAllPoints(); b:ClearAllPoints()
-    a:SetPoint("TOPLEFT", bar, "TOPLEFT", 2, -2)
-    if cfg.vertical then
-        b:SetPoint("TOP", a, "BOTTOM", 0, -18)
-        bar:SetSize(40, 40 + 54)
-    else
-        b:SetPoint("LEFT", a, "RIGHT", 6, 0)
-        bar:SetSize(40 + 42, 54)
-    end
+    Arrange()
     bar:SetScale((cfg.scale or 100) / 100)
     bar:ClearAllPoints()
     local p = cfg.point or DEFAULTS.point
@@ -385,8 +410,15 @@ function P.IconTooltip(b, inWindow)
 end
 
 local function Paint()
+    local resize = false
     for _, slot in ipairs(SLOTS) do
         local b, w = icons[slot], weapon[slot]
+        local size = IconSize(slot)
+        if b.face:GetWidth() ~= size then
+            b.face:SetSize(size, size)
+            b.border:SetSize(size * 64 / 36, size * 64 / 36)
+            resize = true
+        end
         local tex = w.item and ItemIcon(w.item)
         if not tex then
             local f = P.Wanted(slot)
@@ -402,6 +434,7 @@ local function Paint()
         b.charges:SetText(w.has and w.charges > 0 and w.charges or "")
         b:SetAlpha(w.equipped and 1 or 0.35)
     end
+    if resize then Arrange() end
 end
 
 -- Prépare les macros des boutons (hors combat seulement).
@@ -1037,8 +1070,11 @@ end
 -- Colonne de gauche : icônes, seuils, rang.
 local hBar = Header(sub, 0, -18, T("Icônes", "Icons"))
 local cbBar = Check(hBar, -4, -4, T("Afficher les icônes des armes", "Show the weapon icons"), "bar")
-local cbVert = Check(cbBar, 0, -2, T("En colonne (sinon en ligne)", "In a column (else in a row)"), "vertical")
-local sScale = Slider(cbVert, 8, -22, 50, 200, 5, function(v) return (T("Taille : %d %%", "Size: %d%%")):format(v) end, "scale")
+local cbVert = Check(cbBar, 0, -2, T("En colonne", "In a column"), "vertical")
+local cbSwap = Check(cbBar, 0, -2, T("Inverser l'ordre", "Swap the order"), "swap")
+cbSwap:SetPoint("TOPLEFT", cbVert, "TOPLEFT", 150, 0)
+local sLowSize = Slider(cbVert, 8, -22, 20, 80, 2, function(v) return (T("Poison manquant : %d px", "Poison missing: %d px")):format(v) end, "sizeLow")
+local sScale = Slider(sLowSize, 0, -34, 16, 64, 2, function(v) return (T("Poison appliqué : %d px", "Poison applied: %d px")):format(v) end, "sizeOk")
 
 local hRe = Header(sScale, -4, -30, T("Réappliquer quand il reste…", "Reapply when there is…"))
 local cbTime = Check(hRe, -4, -4, T("moins de X minutes", "less than X minutes"), "useTime")
@@ -1154,7 +1190,18 @@ local function RegisterEditMode()
         { kind = LEM.SettingType.Checkbox, name = T("En colonne", "In a column"), default = false,
           get = function() return cfg.vertical end,
           set = function(_, v) cfg.vertical = v and true or false; P.Layout(); Refresh() end },
-        { kind = LEM.SettingType.Slider, name = T("Taille", "Size"), default = 100,
+        { kind = LEM.SettingType.Checkbox, name = T("Inverser l'ordre", "Swap the order"), default = false,
+          get = function() return cfg.swap end,
+          set = function(_, v) cfg.swap = v and true or false; P.Layout(); Refresh() end },
+        { kind = LEM.SettingType.Slider, name = T("Poison manquant", "Poison missing"), default = DEFAULTS.sizeLow,
+          minValue = 20, maxValue = 80, valueStep = 2,
+          get = function() return cfg.sizeLow end,
+          set = function(_, v) cfg.sizeLow = v; P.Update(); Refresh() end },
+        { kind = LEM.SettingType.Slider, name = T("Poison appliqué", "Poison applied"), default = DEFAULTS.sizeOk,
+          minValue = 16, maxValue = 64, valueStep = 2,
+          get = function() return cfg.sizeOk end,
+          set = function(_, v) cfg.sizeOk = v; P.Update(); Refresh() end },
+        { kind = LEM.SettingType.Slider, name = T("Échelle", "Scale"), default = 100,
           minValue = 50, maxValue = 200, valueStep = 5,
           get = function() return cfg.scale end,
           set = function(_, v) cfg.scale = v; P.Layout(); Refresh() end },
