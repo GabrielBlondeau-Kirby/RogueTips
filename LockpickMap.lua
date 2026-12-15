@@ -50,7 +50,9 @@ local skill  -- nil tant qu'elle n'est pas trouvée
 
 local LOCKPICKING_SKILL = 633  -- identifiant de la ligne de compétence Crochetage
 
-local function ReadSkill()
+local SessionSkill  -- défini plus bas (points gagnés par session)
+
+local function ReadSkillLine()
     skill = nil
     -- WoW Forever : la compétence par son identifiant (comme OpenMap et Lueur).
     local byID = C_SkillInfo and C_SkillInfo.GetSkillLineInfoByID
@@ -68,6 +70,86 @@ local function ReadSkill()
         local name, header, _, rank = GetSkillLineInfo(i)
         if not header and name and SKILL_NAMES[name] then skill = rank or 0 return end
     end
+end
+
+local function ReadSkill()
+    ReadSkillLine()
+    if SessionSkill then SessionSkill() end
+end
+
+---------------------------------------------------------------------------
+-- Points gagnés par session. Une session = une connexion ; un /reload ou un retour
+-- dans les 30 minutes la prolonge. Les 5 dernières sont gardées par personnage
+-- (RogueTipsDB.lockpickMap.sessions["Nom-Royaume"]).
+---------------------------------------------------------------------------
+
+local SESSION_GAP, SESSION_KEEP = 30 * 60, 5
+local session, sessionHistory = nil, {}
+
+local function SessionCount(field)
+    if not session then return end
+    session[field] = (session[field] or 0) + 1
+    session.last = time()
+end
+
+SessionSkill = function()
+    if not session or not skill then return end
+    session.from = session.from or skill
+    session.to = skill
+    session.last = time()
+end
+
+local function SessionGain(s) return (s.from and s.to) and (s.to - s.from) or 0 end
+
+local function StartSession(saved)
+    saved.sessions = saved.sessions or {}
+    local key = (UnitName("player") or "?") .. "-" .. (GetRealmName() or "?")
+    local mine = saved.sessions[key] or { history = {} }
+    saved.sessions[key] = mine
+    local cur, now = mine.current, time()
+    if cur and now - (cur.last or 0) < SESSION_GAP then
+        session = cur                                   -- /reload : même session
+    else
+        if cur and (SessionGain(cur) > 0 or (cur.opens or 0) > 0 or (cur.boxes or 0) > 0) then
+            table.insert(mine.history, 1, cur)
+            while #mine.history > SESSION_KEEP do table.remove(mine.history) end
+        end
+        session = { start = now, last = now, opens = 0, boxes = 0 }
+        mine.current = session
+    end
+    sessionHistory = mine.history
+    SessionSkill()
+end
+
+local function Minutes(sec)
+    local m = math.floor(sec / 60)
+    if m < 60 then return ("%d min"):format(m) end
+    return ("%d h %02d"):format(math.floor(m / 60), m % 60)
+end
+
+local function Count(n, fr1, frN, en1, enN)
+    return ("%d %s"):format(n, FR and (n > 1 and frN or fr1) or (n > 1 and enN or en1))
+end
+
+local function SessionText()
+    if not session then return "" end
+    local gain = SessionGain(session)
+    local range = session.from and (" (%d → %d)"):format(session.from, session.to) or ""
+    return ("%s %s+%s|r%s %s %s · %s · %s"):format(
+        T("Cette session :", "This session:"),
+        gain > 0 and "|cff4dd94d" or "|cffaaaaaa", Count(gain, "point", "points", "point", "points"), range,
+        T("en", "in"), Minutes(time() - session.start),
+        Count(session.opens or 0, "coffre ouvert", "coffres ouverts", "chest opened", "chests opened"),
+        Count(session.boxes or 0, "coffret volé", "coffrets volés", "junkbox stolen", "junkboxes stolen"))
+end
+
+local function HistoryText()
+    if #sessionHistory == 0 then return nil end
+    local parts = {}
+    for _, h in ipairs(sessionHistory) do
+        parts[#parts + 1] = ("%s |cff4dd94d+%d|r"):format(date("%d/%m", h.start), SessionGain(h))
+    end
+    return T("Sessions précédentes : ", "Previous sessions: ") .. table.concat(parts, "  ·  ")
 end
 
 -- Trois couleurs : vert = fait monter la compétence, rougeâtre = compétence trop faible,
@@ -220,6 +302,7 @@ local function OnLoot()
     rec.chests[id] = c
     c.name = pickName or c.name
     c.n = c.n + 1
+    SessionCount("opens")
     for i = 1, GetNumLootItems() do
         local link = Readable(GetLootSlotLink(i))
         local itemID = ItemID(link)
@@ -257,6 +340,7 @@ function lp.OnSteal(link, target, level)
     local st = rec.steals[id] or { n = 0, spots = {} }
     rec.steals[id] = st
     st.n, st.link = st.n + 1, link
+    SessionCount("boxes")
     local s = Near(st.spots, m, x, y, STEAL_NEAR)
     if not s then
         s = { m = m, x = x, y = y, n = 0, targets = {} }
@@ -754,6 +838,8 @@ end
 function lp.PrintNext()
     ReadSkill()
     Print(SkillText())
+    Print(SessionText())
+    if HistoryText() then Print(HistoryText()) end
     for line in NextText():gmatch("[^\n]+") do Print(line) end
 end
 
@@ -774,6 +860,8 @@ subtitle:SetText(T("Spots de coffres et de Vol à la tire sur la carte du monde,
     "Chest and Pick Pocket spots on the world map, recorded in game."))
 
 local skillLine = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+skillLine:SetJustifyH("LEFT")
+skillLine:SetSpacing(3)
 skillLine:SetPoint("TOPLEFT", subtitle, "BOTTOMLEFT", 0, -14)
 
 local refreshers = {}
@@ -1031,7 +1119,9 @@ clear:SetScript("OnClick", function() StaticPopup_Show("ROGUETIPS_LOCKPICK_CLEAR
 
 panel:SetScript("OnShow", function()
     ReadSkill()
-    skillLine:SetText(SkillText())
+    local lines = SkillText() .. "\n|cffcccccc" .. SessionText() .. "|r"
+    if HistoryText() then lines = lines .. "\n|cff999999" .. HistoryText() .. "|r" end
+    skillLine:SetText(lines)
     for _, f in ipairs(refreshers) do f() end
     FillGrid()
     statsText:SetText(Stats())
@@ -1064,6 +1154,7 @@ ev:SetScript("OnEvent", function(_, event, ...)
         saved.chests = saved.chests or {}
         saved.steals = saved.steals or {}
         cfg, rec = saved.cfg, saved
+        StartSession(saved)
         ns.Options.AddPage(panel, panel.name, "Interface\\Icons\\Spell_Nature_MoonKey", 4)
         HookMap()
     elseif event == "PLAYER_ENTERING_WORLD" then
@@ -1096,6 +1187,7 @@ end)
 
 -- Fin de la fenêtre d'argent même si PLAYER_MONEY ne revient pas.
 C_Timer.NewTicker(5, function()
+    if session then session.last = time() end  -- la session reste « en cours » tant qu'on joue
     if looting and lootEnd > 0 and GetTime() > lootEnd then looting, lootEnd = nil, 0 end
 end)
 
