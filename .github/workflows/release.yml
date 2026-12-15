@@ -1,7 +1,7 @@
 name: release
-# Un tag de version (v0.9.1, v1.0.0-beta…) construit le zip, crée la release GitHub avec lui,
-# puis l'envoie sur CurseForge si le secret CF_API_KEY est défini (Settings > Secrets > Actions).
-# Le changelog de la version vient de la section « ## X.Y.Z » de CHANGELOG.md : sans elle, rien ne part.
+# Un tag de version (v0.10.0, v1.0.0-beta…) construit le zip avec le packager de BigWigs,
+# crée la release GitHub et l'envoie sur CurseForge (projet du .toc, secret CF_API_KEY),
+# comme pour DrinkZis et FeedMePLZ. Le contenu du zip se règle dans .pkgmeta.
 on:
   push:
     tags: ["v*"]
@@ -11,29 +11,14 @@ jobs:
   release:
     runs-on: ubuntu-latest
     env:
-      TAG: ${{ github.ref_name }}
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       CF_API_KEY: ${{ secrets.CF_API_KEY }}
+      GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
       - name: Syntaxe Lua
         run: |
           sudo apt-get install -y -qq lua5.1 >/dev/null
           for f in *.lua; do luac5.1 -p "$f"; done
-      - name: Zip et changelog
-        run: python -P tools/release/build.py "$TAG"
-      - name: Release GitHub
-        run: |
-          pre=""; case "$TAG" in *-alpha*|*-beta*) pre="--prerelease";; esac
-          gh release create "$TAG" $pre --title "RogueTips $TAG" \
-            --notes-file "dist/RogueTips-$TAG-changelog.md" "dist/RogueTips-$TAG.zip"
-      - name: CurseForge
-        if: env.CF_API_KEY != ''
-        run: |
-          python -P tools/release/curseforge.py "$TAG" --dry-run
-          python -P tools/release/curseforge.py "$TAG"
+      - uses: BigWigsMods/packager@v2

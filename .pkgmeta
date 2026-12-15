@@ -10,6 +10,5 @@ ignore:
   - docs
   - Media/src
   - README.md
-  - tools
   - .github
   - CHANGELOG.md
