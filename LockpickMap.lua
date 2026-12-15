@@ -4,6 +4,7 @@
 --     position, cible et niveau des coffrets obtenus par Vol à la tire (via StealHistory).
 --  3. Minuteur : temps écoulé depuis l'ouverture d'un coffre, réapparition estimée.
 --  4. Page « Crochetage » de la fenêtre de réglages.
+--  5. Synchro des relevés avec le groupe et la guilde (messages d'add-on).
 -- Les relevés sont partagés entre personnages (RogueTipsDB.lockpickMap) pour pouvoir
 -- être fusionnés dans les données d'une prochaine version.
 
@@ -30,7 +31,8 @@ local CHEST_NEAR = 0.002   -- deux ouvertures plus proches = le même coffre
 local STEAL_NEAR = 0.02    -- regroupement des coffrets volés
 local DEFAULT_RESPAWN = 600 -- tant que la réapparition n'est pas connue (s)
 
-local DEFAULTS = { pins = true, mode = "useful", recorded = true, otherFaction = false, mapPanel = true }
+local DEFAULTS = { pins = true, mode = "useful", recorded = true, otherFaction = false, mapPanel = true,
+                   syncGroup = true, syncGuild = true }
 local cfg = CopyTable(DEFAULTS)
 local rec = { chests = {}, steals = {} }
 local lp = {}
@@ -285,6 +287,21 @@ local pickName, pickAt = nil, 0
 local looting, lootHandled, lootEnd = nil, false, 0
 local moneyBefore = 0
 
+-- Une ouverture de coffre à cet endroit (la vôtre, ou celle d'un joueur du groupe ou de
+-- la guilde : by = son nom).
+function lp.RecordSpawn(c, m, x, y, by)
+    local s = Near(c.spawns, m, x, y, CHEST_NEAR)
+    local now = time()
+    if s then
+        local gap = now - (s.t or now)
+        -- Réapparition : le plus court délai observé entre deux ouvertures du même coffre.
+        if gap > 60 and (not c.respawn or gap < c.respawn) then c.respawn = gap end
+        s.n, s.t, s.by = s.n + 1, now, by
+    else
+        c.spawns[#c.spawns + 1] = { m = m, x = x, y = y, n = 1, t = now, by = by }
+    end
+end
+
 local function OnLoot()
     if lootHandled then return end
     lootHandled = true
@@ -311,21 +328,12 @@ local function OnLoot()
             local it = c.loot[itemID] or { n = 0 }
             it.n, it.link = it.n + (tonumber(qty) or 1), link
             c.loot[itemID] = it
+            if lp.SendLoot then lp.SendLoot(id, itemID, tonumber(qty) or 1) end
         end
     end
     local m, x, y = PlayerPos()
-    if m then
-        local s = Near(c.spawns, m, x, y, CHEST_NEAR)
-        local now = time()
-        if s then
-            local gap = now - (s.t or now)
-            -- Réapparition : le plus court délai observé entre deux ouvertures du même coffre.
-            if gap > 60 and (not c.respawn or gap < c.respawn) then c.respawn = gap end
-            s.n, s.t = s.n + 1, now
-        else
-            c.spawns[#c.spawns + 1] = { m = m, x = x, y = y, n = 1, t = now }
-        end
-    end
+    if m then lp.RecordSpawn(c, m, x, y) end
+    if lp.SendOpen then lp.SendOpen(id, c, m, x, y) end
     looting, moneyBefore = c, GetMoney()
     Debug(("coffre %s (%d) relevé en %s %.3f %.3f"):format(tostring(c.name), id, tostring(m), x or 0, y or 0))
     if lp.Refresh then lp.Refresh() end
@@ -356,6 +364,7 @@ function lp.OnSteal(link, target, level)
         s.lo = math.min(s.lo or level, level)
         s.hi = math.max(s.hi or level, level)
     end
+    if lp.SendSteal then lp.SendSteal(id, m, x, y, level, target) end
     Debug(("coffret %d volé sur %s (niv. %s)"):format(id, tostring(target), tostring(level)))
     if lp.Refresh then lp.Refresh() end
 end
@@ -457,6 +466,7 @@ local function ChestTooltip(tt, c, s)
     tt:AddLine(c.name or T("Coffre", "Chest"), 1, 0.82, 0)
     local now = time()
     tt:AddLine((T("Ouvert il y a %s (%d fois ici)", "Opened %s ago (%d times here)")):format(Ago(now - s.t), s.n), 1, 1, 1)
+    if s.by then tt:AddLine((T("Dernière ouverture par %s", "Last opened by %s")):format(s.by), 0.5, 0.8, 1) end
     if c.respawn then
         local left = c.respawn - (now - s.t)
         tt:AddLine((T("Réapparition estimée : ~%s", "Estimated respawn: ~%s")):format(Ago(c.respawn)), 0.8, 0.8, 0.8)
@@ -934,10 +944,15 @@ local cbRecorded = CheckBox(cbFaction, -6, T("Montrer les coffres et coffrets re
     T("Coffres ouverts (grisés jusqu'au retour) et lieux des coffrets volés.",
       "Opened chests (grayed until respawn) and where junkboxes were stolen."), "recorded")
 
+local cbSync = CheckBox(cbInset, -20, T("Synchro avec le groupe", "Sync with your group"),
+    T("Coffres ouverts, contenus et vols, en direct.", "Opened chests, loot and steals, live."), "syncGroup")
+local cbGuild = CheckBox(cbSync, -20, T("Synchro avec la guilde", "Sync with your guild"), nil, "syncGuild")
+
+-- Sous la plus basse des deux colonnes (celle de droite).
 local statsText = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-statsText:SetPoint("TOPLEFT", cbRecorded, "BOTTOMLEFT", 4, -30)
+statsText:SetPoint("TOPLEFT", cbGuild, "BOTTOMLEFT", -372, -14)
 statsText:SetJustifyH("LEFT")
-statsText:SetWidth(500)
+statsText:SetWidth(340)
 
 ---------------------------------------------------------------------------
 -- Grille des prochains spots : 3 cartes par ligne. Chaque carte : nom et zone,
@@ -1115,6 +1130,20 @@ clear:SetSize(200, 24)
 clear:SetSize(160, 22)
 clear:SetPoint("LEFT", statsText, "LEFT", 520, 0)
 clear:SetText(T("Effacer les relevés", "Clear records"))
+
+local share = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+share:SetSize(160, 22)
+share:SetPoint("RIGHT", clear, "LEFT", -10, 0)
+share:SetText(T("Partager mes relevés", "Share my records"))
+share:SetScript("OnClick", function() lp.ShareAll() end)
+share:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:SetText(T("Partager mes relevés", "Share my records"))
+    GameTooltip:AddLine(T("Envoie tous vos emplacements de coffres et de vols au groupe et à la guilde (selon les cases de synchro). Il leur faut RogueTips.",
+        "Sends all your chest and steal locations to your group and guild (per the sync boxes). They need RogueTips."), 1, 1, 1, true)
+    GameTooltip:Show()
+end)
+share:SetScript("OnLeave", GameTooltip_Hide)
 clear:SetScript("OnClick", function() StaticPopup_Show("ROGUETIPS_LOCKPICK_CLEAR") end)
 
 panel:SetScript("OnShow", function()
@@ -1126,6 +1155,205 @@ panel:SetScript("OnShow", function()
     FillGrid()
     statsText:SetText(Stats())
 end)
+
+---------------------------------------------------------------------------
+-- Synchro des relevés avec le groupe et la guilde (messages d'add-on, préfixe
+-- RogueTipsLP, champs séparés par des tabulations, 255 octets au plus).
+--  En direct :  C1 coffre carte x y nom      une ouverture (grise le coffre chez tous)
+--               L1 coffre objet quantité      un objet trouvé dedans
+--               M1 coffre cuivre              l'argent trouvé dedans
+--               S1 coffret carte x y niv cible  un coffret volé
+--  En bloc (bouton « Partager mes relevés ») : P1 (emplacement de coffre, âge de la
+--  dernière ouverture, réapparition) et Q1 (lieu de vol, niveaux) ; les recevoir
+--  plusieurs fois ne compte rien en double.
+---------------------------------------------------------------------------
+do
+local PREFIX, SEND_GAP = "RogueTipsLP", 0.3
+local queue, wait = {}, 0
+local sender = CreateFrame("Frame")
+sender:Hide()
+sender:SetScript("OnUpdate", function(self, elapsed)
+    wait = wait - elapsed
+    if wait > 0 then return end
+    local m = table.remove(queue, 1)
+    if not m then self:Hide() return end
+    wait = SEND_GAP
+    pcall(C_ChatInfo.SendAddonMessage, PREFIX, m[1], m[2])
+end)
+
+-- Les canaux ouverts maintenant, selon les réglages.
+local function Channels()
+    local list = {}
+    if cfg.syncGroup then
+        if IsInRaid() then list[#list + 1] = "RAID" elseif IsInGroup() then list[#list + 1] = "PARTY" end
+    end
+    if cfg.syncGuild and IsInGuild() then list[#list + 1] = "GUILD" end
+    return list
+end
+
+local function Send(text, channels)
+    if not (C_ChatInfo and C_ChatInfo.SendAddonMessage) then return 0 end
+    channels = channels or Channels()
+    for _, ch in ipairs(channels) do queue[#queue + 1] = { text, ch } end
+    if #channels > 0 then sender:Show() end
+    return #channels
+end
+
+local function Clean(v) return (tostring(v or ""):gsub("[\t\n|]", " "):sub(1, 60)) end
+local function Pos(m, x, y) return ("%d\t%.4f\t%.4f"):format(m, x, y) end
+
+function lp.SendOpen(id, c, m, x, y)
+    if m then Send(("C1\t%d\t%s\t%s"):format(id, Pos(m, x, y), Clean(c.name))) end
+end
+function lp.SendLoot(id, item, qty) Send(("L1\t%d\t%d\t%d"):format(id, item, qty)) end
+function lp.SendMoney(c, copper)
+    for id, o in pairs(rec.chests) do
+        if o == c then Send(("M1\t%d\t%d"):format(id, copper)) return end
+    end
+end
+function lp.SendSteal(id, m, x, y, level, target)
+    Send(("S1\t%d\t%s\t%d\t%s"):format(id, Pos(m, x, y), tonumber(level) or 0, Clean(target)))
+end
+
+-- Tous mes relevés, au groupe et à la guilde. Renvoie le nombre de messages.
+local lastShare = 0
+function lp.ShareAll()
+    local channels = Channels()
+    if #channels == 0 then
+        Print(T("Ni groupe ni guilde où partager (voir les cases de synchro).",
+                "No group or guild to share with (see the sync boxes)."))
+        return
+    end
+    if GetTime() - lastShare < 60 then
+        Print(T("Partage déjà en cours ; réessayez dans une minute.", "Already sharing; try again in a minute."))
+        return
+    end
+    lastShare = GetTime()
+    local now, n = time(), 0
+    for id, c in pairs(rec.chests) do
+        for _, s in ipairs(c.spawns) do
+            n = n + Send(("P1\t%d\t%s\t%d\t%d\t%s"):format(id, Pos(s.m, s.x, s.y),
+                math.max(0, now - (s.t or now)), c.respawn or 0, Clean(c.name)), channels)
+        end
+    end
+    for id, st in pairs(rec.steals) do
+        for _, s in ipairs(st.spots) do
+            n = n + Send(("Q1\t%d\t%s\t%d\t%d"):format(id, Pos(s.m, s.x, s.y), s.lo or 0, s.hi or 0), channels)
+        end
+    end
+    Print((T("Partage de %d relevés (%s), environ %d s.", "Sharing %d records (%s), about %d s.")):format(
+        n / #channels, table.concat(channels, ", "):lower(), math.ceil(n * SEND_GAP)))
+end
+
+-- Réception : un rafraîchissement de la carte par seconde au plus.
+local pending = false
+local function Changed()
+    if pending then return end
+    pending = true
+    C_Timer.After(1, function() pending = false; if lp.Refresh then lp.Refresh() end end)
+end
+
+local function Chest(id, name)
+    local c = rec.chests[id] or { n = 0, money = 0, loot = {}, spawns = {} }
+    rec.chests[id] = c
+    if name and name ~= "" and not c.name then c.name = name end
+    return c
+end
+
+local function StealSpot(id, m, x, y)
+    local st = rec.steals[id] or { n = 0, spots = {} }
+    rec.steals[id] = st
+    local s = Near(st.spots, m, x, y, STEAL_NEAR)
+    if not s then
+        s = { m = m, x = x, y = y, n = 0, targets = {} }
+        st.spots[#st.spots + 1] = s
+    end
+    return st, s
+end
+
+local function Levels(s, lo, hi)
+    if lo and lo > 0 then s.lo = math.min(s.lo or lo, lo) end
+    if hi and hi > 0 then s.hi = math.max(s.hi or hi, hi) end
+end
+
+local HANDLERS = {
+    C1 = function(from, id, m, x, y, name)
+        local c = Chest(id, name)
+        c.n = c.n + 1
+        lp.RecordSpawn(c, m, x, y, from)
+    end,
+    L1 = function(_, id, item, qty)
+        local c = Chest(id)
+        local it = c.loot[item] or { n = 0 }
+        it.n = it.n + math.min(tonumber(qty) or 1, 1000)
+        it.link = it.link or select(2, GetItemInfo(item)) or ("item:" .. item)
+        c.loot[item] = it
+    end,
+    M1 = function(_, id, copper)
+        local c = Chest(id)
+        c.money = c.money + math.min(tonumber(copper) or 0, 10000000)
+    end,
+    S1 = function(_, id, m, x, y, level, target)
+        if not JUNKBOX[id] then return end
+        local st, s = StealSpot(id, m, x, y)
+        st.n, s.n = st.n + 1, s.n + 1
+        level = tonumber(level)
+        Levels(s, level, level)
+        if target and target ~= "" then s.targets[target] = (s.targets[target] or 0) + 1 end
+    end,
+    P1 = function(from, id, m, x, y, age, respawn, name)
+        local c = Chest(id, name)
+        local t = time() - (tonumber(age) or 0)
+        local s = Near(c.spawns, m, x, y, CHEST_NEAR)
+        if not s then
+            c.spawns[#c.spawns + 1] = { m = m, x = x, y = y, n = 0, t = t, by = from }
+        elseif t > (s.t or 0) then
+            s.t, s.by = t, from
+        end
+        respawn = tonumber(respawn)
+        if respawn and respawn > 60 and (not c.respawn or respawn < c.respawn) then c.respawn = respawn end
+    end,
+    Q1 = function(_, id, m, x, y, lo, hi)
+        if not JUNKBOX[id] then return end
+        local _, s = StealSpot(id, m, x, y)
+        Levels(s, tonumber(lo), tonumber(hi))
+    end,
+}
+
+local function OnMessage(prefix, text, channel, from)
+    if prefix ~= PREFIX or Secret(text) or Secret(from) or type(text) ~= "string" or type(from) ~= "string" then return end
+    if channel == "GUILD" and not cfg.syncGuild then return end
+    if (channel == "PARTY" or channel == "RAID") and not cfg.syncGroup then return end
+    local name = Ambiguate(from, "none")
+    if name == UnitName("player") then return end
+    local kind, id, a, b, c, d, e, f = strsplit("\t", text)
+    local h = HANDLERS[kind]
+    id = tonumber(id)
+    if not h or not id then return end
+    if kind == "L1" or kind == "M1" then
+        h(name, id, tonumber(a), b)
+    else
+        local m, x, y = tonumber(a), tonumber(b), tonumber(c)
+        if not (m and x and y) or x < 0 or x > 1 or y < 0 or y > 1 then return end
+        h(name, id, m, x, y, d, e, f)
+    end
+    Changed()
+end
+
+local recv = CreateFrame("Frame")
+recv:RegisterEvent("CHAT_MSG_ADDON")
+recv:RegisterEvent("PLAYER_LOGIN")
+recv:SetScript("OnEvent", function(_, event, ...)
+    if event == "PLAYER_LOGIN" then
+        if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
+            pcall(C_ChatInfo.RegisterAddonMessagePrefix, PREFIX)
+        end
+    elseif rec then
+        OnMessage(...)
+    end
+end)
+if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then pcall(C_ChatInfo.RegisterAddonMessagePrefix, PREFIX) end
+end
 
 ---------------------------------------------------------------------------
 -- Événements
@@ -1179,7 +1407,10 @@ ev:SetScript("OnEvent", function(_, event, ...)
         if looting then
             local gained = GetMoney() - moneyBefore
             moneyBefore = GetMoney()
-            if gained > 0 then looting.money = looting.money + gained end
+            if gained > 0 then
+                looting.money = looting.money + gained
+                if lp.SendMoney then lp.SendMoney(looting, gained) end
+            end
             if lootEnd > 0 and GetTime() > lootEnd then looting, lootEnd = nil, 0 end
         end
     end
